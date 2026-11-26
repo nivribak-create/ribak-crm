@@ -5,7 +5,7 @@ import { openModal, confirmDialog, toast, field, select, formData, copyBtn } fro
 import { openScript } from './callscript.js';
 import { SALES_SCRIPT, visibleFields } from './scripts.js';
 import { preserve } from './render.js';
-import { esc, fmtPhone, waLink, telLink, fmtDate, fmtDateLong, fmtDateTime, relDays, dueLabel, daysBetween, todayIso, phoneProblem, sundayOf, fmtNum } from './util.js';
+import { esc, fmtPhone, waLink, telLink, fmtDate, fmtDateLong, fmtDateTime, relDays, dueLabel, daysBetween, todayIso, phoneProblem, sundayOf, fmtNum, retryLabel } from './util.js';
 
 // Where a paid lead actually came from: campaign, audience, creative.
 function adLine(lead) {
@@ -318,7 +318,7 @@ export function advance(lead, to = null) {
 }
 export function attempt(lead) {
   store.logAttempt(lead.id, 'call');
-  toast(`נרשם ניסיון ללא מענה · ננסה שוב מחר`);
+  toast(`נרשם ניסיון ללא מענה · ננסה שוב ${retryLabel()}`);
 }
 export function restore(lead) {
   store.restoreLead(lead.id);
@@ -368,7 +368,7 @@ export function actionButtons(lead, { compact = false } = {}) {
       <button class="btn btn--sm btn--primary" data-act="script" data-id="${lead.id}">${doneScript ? '↻ פתח תסריט' : '▶ שיחת מכירה'}</button>
       ${doneScript && lead.stage !== 'pitched' ? `<button class="btn btn--sm" data-act="advance" data-to="pitched" data-id="${lead.id}">✓ בוצעה שיחת מכירה</button>` : ''}
       ${doneScript && lead.stage === 'pitched' ? `<button class="btn btn--sm" data-act="advance" data-to="trial" data-id="${lead.id}">✓ סגר שבוע ניסיון</button>` : ''}
-      <button class="btn btn--sm btn--ghost" data-act="attempt" data-id="${lead.id}" title="נרשם ניסיון, ננסה שוב מחר">לא ענה</button>
+      <button class="btn btn--sm btn--ghost" data-act="attempt" data-id="${lead.id}" title="נרשם ניסיון, ננסה שוב ${retryLabel()}">לא ענה</button>
       <button class="btn btn--sm btn--ghost btn--lost" data-act="lost" data-id="${lead.id}" title="סימון כאבוד">✕${compact ? '' : ' אבד'}</button>`;
   }
   // From the delivery onwards there are two good outcomes — another single
@@ -381,7 +381,7 @@ export function actionButtons(lead, { compact = false } = {}) {
     <button class="btn btn--sm btn--primary" data-act="advance" data-id="${lead.id}" title="${esc(next.label)}">✓ ${esc(next.action)}</button>
     ${skipToSub ? `<button class="btn btn--sm" data-act="subscribe" data-id="${lead.id}" title="דילוג ישר למנוי">סגר מנוי</button>` : ''}
     ${canPark ? `<button class="btn btn--sm" data-act="occasional" data-id="${lead.id}" title="אהב, אבל לא רוצה מנוי שבועי">🔁 מדי פעם</button>` : ''}
-    ${canAttempt ? `<button class="btn btn--sm btn--ghost" data-act="attempt" data-id="${lead.id}" title="נרשם ניסיון, ננסה שוב מחר">לא ענה</button>` : ''}
+    ${canAttempt ? `<button class="btn btn--sm btn--ghost" data-act="attempt" data-id="${lead.id}" title="נרשם ניסיון, ננסה שוב ${retryLabel()}">לא ענה</button>` : ''}
     <button class="btn btn--sm btn--ghost btn--lost" data-act="lost" data-id="${lead.id}" title="סימון כאבוד">✕${compact ? '' : ' אבד'}</button>`;
 }
 

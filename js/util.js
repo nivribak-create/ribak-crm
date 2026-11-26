@@ -111,6 +111,18 @@ export const dueLater = lead =>
 export const ORDER_DEADLINE_DAY = 3;   // Wednesday
 export const ORDER_DEADLINE_HOUR = 23;
 
+// A call nobody picked up is tried again the next day. From Wednesday
+// evening the week is as good as closed, so chasing someone on Thursday
+// sells nothing: the next try waits for Sunday, when a new week opens.
+export const RETRY_CUTOFF_HOUR = 19;
+export function retryDay(from = new Date()) {
+  const d = new Date(from), day = d.getDay();
+  const late = day > ORDER_DEADLINE_DAY || (day === ORDER_DEADLINE_DAY && d.getHours() >= RETRY_CUTOFF_HOUR);
+  return isoDay(addDays(d, late ? 7 - day : 1));
+}
+// How that day reads on a button: "מחר" or "ביום ראשון".
+export const retryLabel = (from = new Date()) => (daysBetween(from, retryDay(from)) === 1 ? 'מחר' : 'ביום ראשון');
+
 // Food goes out every Sunday, and an order has to be in by the Wednesday
 // 23:00 before it. So a week is named by its delivery Sunday, and whoever
 // got food on the 11th is the one you are selling a subscription to for

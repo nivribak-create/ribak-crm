@@ -6,7 +6,7 @@
 // consistent in both modes.
 
 import { STAGES, stageIndex, nextStage, FINAL_STAGE, MONEY_STAGES, LEGACY_STAGES, LEGACY_REASONS, LEGACY_SOURCES, SOURCES, UNKNOWN_SOURCE, STATUSES } from './model.js';
-import { uid, nowIso, isoDay, addDays, normPhone, cleanPhone, deliverySundayFor } from './util.js';
+import { uid, nowIso, isoDay, addDays, normPhone, cleanPhone, deliverySundayFor, retryDay } from './util.js';
 import * as api from './api.js';
 
 const KEY = 'ribak-crm:v1';
@@ -340,11 +340,11 @@ export function restoreLead(id) {
 }
 
 // "Tried, no answer" — keeps the lead in place, counts the attempt, and
-// schedules the next try for tomorrow.
+// schedules the next try: tomorrow, or Sunday once the week has closed.
 export function logAttempt(id, channel = 'call') {
   patchLead(id, l => {
     l.attempts = (l.attempts || 0) + 1;
-    l.nextAt = isoDay(addDays(new Date(), 1));
+    l.nextAt = retryDay();
     l.events.push({ t: nowIso(), type: 'attempt', stage: l.stage, channel });
     // A lead nobody has tried to reach and one that isn't picking up are
     // different problems, so the first failed attempt moves it along.
