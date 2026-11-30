@@ -282,10 +282,14 @@ export function costReport(everyLead, { from = '', to = '' } = {}, days = {}, na
   }
   // Every campaign that spent in the period is listed, counted or not, so
   // that one which has nothing to do with customers can be switched off.
+  // With no start date the money still starts where the leads do: what was
+  // spent before the first lead here was ever recorded bought none of them.
+  const firstLead = leads.reduce((min, l) => (isoDay(l.createdAt) < min ? isoDay(l.createdAt) : min), '9999');
+  const spent = day => inRange(day) && (from || day >= firstLead);
   const campaigns = new Map();
   for (const [id, ad] of Object.entries(days || {})) {
     let sum = 0;
-    for (const [day, v] of Object.entries(ad.days || {})) if (inRange(day)) sum += Number(v) || 0;
+    for (const [day, v] of Object.entries(ad.days || {})) if (spent(day)) sum += Number(v) || 0;
     if (!sum) continue;
     const name = String(ad.campaign || '').trim() || 'בלי שם';
     const c = campaigns.get(name) || { name, spend: 0, off: off.includes(name) };
