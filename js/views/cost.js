@@ -3,8 +3,7 @@
 // and what each of those cost. Everything else waits behind a click.
 
 import { costReport } from '../analytics.js';
-import { esc, fmtNum, pct1, plural, isoDay, addDays, fmtDate } from '../util.js';
-import { openModal, toast } from '../ui.js';
+import { esc, fmtNum, pct1, plural, isoDay, addDays, fmtDateTime } from '../util.js';
 import * as store from '../store.js';
 
 const RANGES = [
@@ -17,6 +16,7 @@ const ui = {
   from: sessionStorage.getItem('ribak:costFrom') || '',
   to: sessionStorage.getItem('ribak:costTo') || '',
   open: '',
+  campaigns: false,
 };
 const keep = () => {
   sessionStorage.setItem('ribak:costRange', ui.range);
@@ -85,6 +85,28 @@ function detail(r) {
   </div>`;
 }
 
+// Where the money figures come from, in one line: read from Meta by the
+// server, and when. Nothing here is typed in.
+function spendLine(spend) {
+  if (!spend.configured) return '<p class="muted">ההוצאה תופיע כאן לבד אחרי שיחובר מפתח של מטא</p>';
+  if (spend.error && !spend.at) return `<p class="cost-live__bad">מטא לא ענתה: <span dir="ltr">${esc(spend.error)}</span></p>`;
+  return `<p class="muted">ההוצאה נמשכת ממטא לבד, כל שעה${spend.at ? ` · עודכן ${esc(fmtDateTime(spend.at))}` : ''}</p>
+    ${spend.error ? `<p class="cost-live__bad">העדכון האחרון נכשל: <span dir="ltr">${esc(spend.error)}</span></p>` : ''}
+    <button class="linkish" data-spend-refresh>עדכון עכשיו</button>`;
+}
+
+// One tick per campaign that spent money in the period. A campaign that is
+// not there to bring customers is unticked once and stays out.
+function campaignsPanel(campaigns) {
+  if (!campaigns.length) return '';
+  return `<details class="more-data" data-campaigns ${ui.campaigns ? 'open' : ''}>
+    <summary>אילו קמפיינים נספרים בהוצאה</summary>
+    <ul class="cost-campaigns">${campaigns.map(c => `<li><label>
+      <input type="checkbox" data-campaign="${esc(c.name)}" ${c.off ? '' : 'checked'}>
+      <span>${esc(c.name)}</span> <small class="muted">${shekel(c.spend)}</small></label></li>`).join('')}</ul>
+  </details>`;
+}
+
 function intakePanel(intake) {
   if (!intake.length) return '';
   return `<section class="panel">
@@ -105,7 +127,10 @@ function intakePanel(intake) {
 
 export function render(root, state) {
   const spend = store.getAdDays();
-  const rep = costReport(state.leads, period(), spend.ads, store.getAds());
+  const rep = costReport(state.leads, period(), spend.ads, store.getAds(), store.getCampaignsOff());
+  // Ask the server for its latest copy; when a newer one arrives the store
+  // says so and this screen is drawn again.
+  store.loadAdSpend();
   // Money was only spent on some of the doors, so the bottom line divides
   // it by the customers those doors brought and not by everyone.
   const paid = rep.rows.filter(r => r.spend !== null);
@@ -124,8 +149,7 @@ export function render(root, state) {
     <section class="panel">
       <header class="panel__head"><div><h2>כמה עולה לקוחה</h2>
         <p class="muted">לכל מקור: כמה לידים נכנסו, כמה סגרו שבוע ניסיון, כמה המשיכו לשבוע שני, וכמה עלתה לקוחה שהמשיכה</p></div>
-        <div><button class="btn btn--sm" data-spend-days>עדכון הוצאה ממטא</button>
-          <p class="muted">${rep.spendTo ? `הוצאה מעודכנת עד ${esc(fmtDate(rep.spendTo))}` : 'ההוצאה עוד לא הוזנה'}</p></div></header>
+        <div class="cost-live">${spendLine(spend)}</div></header>
       <div class="toolbar">
         <div class="chips" role="tablist" aria-label="תקופה">
           ${RANGES.map(r => `<button class="chip ${ui.range === r.id ? 'is-on' : ''}" data-cost-range="${r.id}" role="tab" aria-selected="${ui.range === r.id}">${r.label}</button>`).join('')}
@@ -142,6 +166,7 @@ export function render(root, state) {
       <p class="panel__note">לחיצה על מקור פותחת את כל השלבים, העלות בכל שלב והמודעות שלו. מי שקיבלה אוכל לפני פחות משבוע לא נספרת עדיין, לא כהמשך ולא כנשירה.</p>`
     : '<p class="muted">לא נכנסו לידים בתקופה הזאת.</p>'}
     </section>
+    ${campaignsPanel(rep.campaigns)}
     ${intakePanel(rep.intake)}`;
 
   const again = () => { keep(); render(root, state); };
@@ -154,38 +179,18 @@ export function render(root, state) {
   };
   root.querySelector('[data-cost-from]').addEventListener('change', custom);
   root.querySelector('[data-cost-to]').addEventListener('change', custom);
-  root.querySelector('[data-spend-days]').addEventListener('click', openSpendDays);
+  root.querySelector('[data-spend-refresh]')?.addEventListener('click', async e => {
+    e.currentTarget.disabled = true;
+    await store.loadAdSpend({ force: true });
+  });
+  root.querySelector('[data-campaigns]')?.addEventListener('toggle', e => { ui.campaigns = e.currentTarget.open; });
+  root.querySelectorAll('[data-campaign]').forEach(box => box.addEventListener('change', () => {
+    store.setCampaignOff(box.dataset.campaign, !box.checked);
+  }));
   root.onclick = e => {
     const row = e.target.closest('[data-cost-row]');
     if (!row) return;
     ui.open = ui.open === row.dataset.costRow ? '' : row.dataset.costRow;
     render(root, state);
   };
-}
-
-// The spend comes out of Meta as one figure per ad per day. It is pasted in
-// here as a block rather than typed, because nobody should retype forty
-// numbers: [{ "id": "…", "name": "…", "campaign": "…", "days": { "2026-11-16": 12.3 } }]
-function openSpendDays() {
-  const m = openModal({
-    title: 'הוצאה ממטא לפי ימים',
-    body: `
-      <form class="form" id="spend-days-form">
-        <p class="modal__text">כאן מדביקים את ההוצאה היומית של כל מודעה, כמו שהיא יוצאת ממטא. ימים שכבר שמורים מתעדכנים, והשאר נשארים.</p>
-        <textarea class="input" name="block" rows="8" dir="ltr" required placeholder='[{"id":"120…","name":"B1 | …","campaign":"…","days":{"2026-11-16":12.3}}]'></textarea>
-        <p class="form__error" data-error hidden></p>
-      </form>`,
-    footer: `<button class="btn" data-close>ביטול</button><button class="btn btn--primary" type="submit" form="spend-days-form">שמירה</button>`,
-  });
-  const form = m.el.querySelector('#spend-days-form');
-  const fail = msg => { const p = form.querySelector('[data-error]'); p.textContent = msg; p.hidden = false; };
-  form.addEventListener('submit', e => {
-    e.preventDefault();
-    let list;
-    try { list = JSON.parse(form.block.value); } catch { fail('הטקסט שהודבק לא קריא. צריך להדביק את הבלוק כמו שהוא.'); return; }
-    const saved = store.saveAdDays(list);
-    if (!saved) { fail('לא נמצאה בבלוק אף מודעה עם הוצאה.'); return; }
-    toast(`נשמרה הוצאה של ${shekel(saved.total)} ${plural(saved.count, 'למודעה אחת', `ל-${fmtNum(saved.count)} מודעות`)}`, 'good');
-    m.close();
-  });
 }

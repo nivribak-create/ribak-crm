@@ -8,6 +8,11 @@
 //   CRM_PASSWORD      – the shared login password
 //   SESSION_SECRET    – optional; random string used to sign session cookies
 //   SESSION_DAYS      – optional; how long a login lasts (default 30)
+//   META_ADS_TOKEN    – optional; a Meta system-user token with ads_read.
+//                       With it the spend of every ad is read from Meta
+//                       every hour, with nobody copying numbers over.
+//   META_AD_ACCOUNT   – optional; the ad account's number, needed only
+//                       when the token can see more than one account.
 //   WEBHOOK_SECRET    – optional; enables POST /api/inbound/lead for
 //                       automations (ManyChat, a website form, Make, n8n…)
 //                       that push leads in. Several keys, comma separated,
@@ -237,6 +242,22 @@ leadsRouter.post('/push/unsubscribe', wrap(async (req, res) => {
 leadsRouter.post('/push/test', wrap(async (req, res) => {
   const out = await pushAll({ title: 'התראת בדיקה מה-CRM', body: 'ככה תיראה התראה על ליד חדש. לא נוצר ליד.', url: './', tag: 'test' });
   res.json({ ok: out.sent > 0, ...out, error: out.sent ? null : pushState.lastError });
+}));
+
+// What every ad cost on every day, as last read from Meta. A stale copy
+// is refreshed behind the answer, so the screen never waits on Meta —
+// except the very first time, when there is nothing to show yet.
+leadsRouter.get('/ad-spend', wrap(async (req, res) => {
+  let kept = (await kvGet('ad_days')) || { at: null, ads: {} };
+  if (!kept.at || Date.now() - new Date(kept.at).getTime() > SPEND_EVERY) {
+    const run = spendSoon(false);
+    if (run && !kept.at) { await run; kept = (await kvGet('ad_days')) || kept; }
+  }
+  res.json(spendAnswer(kept));
+}));
+leadsRouter.post('/ad-spend/refresh', wrap(async (req, res) => {
+  await spendSoon(true);
+  res.json(spendAnswer((await kvGet('ad_days')) || { at: null, ads: {} }));
 }));
 
 const validLead = l => l && typeof l === 'object' && typeof l.id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(l.id);
@@ -481,6 +502,81 @@ async function kvGet(k) {
   try { return JSON.parse(rows[0].v); } catch { return null; }
 }
 const kvSet = (k, v) => pool.query('INSERT INTO server_kv (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)', [k, JSON.stringify(v)]);
+
+// ---- what the ads cost, read straight from Meta ---------------------------
+// Meta's own reporting gives the spend of every ad on every day. Reading it
+// here once an hour means the cost of a customer is always current and
+// nobody types or pastes a number. The token travels in a header and is
+// never logged; an error is kept as text for the screen to show.
+const META_ADS_TOKEN = cleanEnv(process.env.META_ADS_TOKEN);
+const META_AD_ACCOUNT = cleanEnv(process.env.META_AD_ACCOUNT).replace(/[^0-9]/g, '');
+const ADS_GRAPH = `https://graph.facebook.com/${cleanEnv(process.env.META_GRAPH_VERSION) || 'v27.0'}`;
+const SPEND_EVERY = 60 * 60 * 1000;
+const spendState = { running: null, lastTry: 0, error: null };
+const ilDay = t => new Date(t).toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
+
+async function graphGet(url) {
+  const r = await fetch(url, { headers: { Authorization: `Bearer ${META_ADS_TOKEN}` }, signal: AbortSignal.timeout(20000) });
+  const d = await r.json().catch(() => null);
+  if (!r.ok || !d || d.error) throw new Error((d && d.error && d.error.message) || `Meta answered ${r.status}`);
+  return d;
+}
+async function adAccount() {
+  if (META_AD_ACCOUNT) return META_AD_ACCOUNT;
+  const d = await graphGet(`${ADS_GRAPH}/me/adaccounts?fields=account_id,name&limit=50`);
+  const ids = (d.data || []).map(a => String(a.account_id || '').replace(/[^0-9]/g, '')).filter(Boolean);
+  if (ids.length === 1) return ids[0];
+  throw new Error(ids.length ? 'the token sees more than one ad account: set META_AD_ACCOUNT' : 'the token sees no ad account');
+}
+// The first read goes back four months; after that the last two weeks are
+// read again every time, because Meta keeps correcting recent days.
+async function refreshSpend() {
+  const kept = (await kvGet('ad_days')) || { ads: {} };
+  const ads = kept.ads && typeof kept.ads === 'object' ? kept.ads : {};
+  const until = ilDay(Date.now());
+  const since = ilDay(Date.now() - (Object.keys(ads).length ? 14 : 120) * 86400000);
+  const range = encodeURIComponent(JSON.stringify({ since, until }));
+  let url = `${ADS_GRAPH}/act_${await adAccount()}/insights?level=ad&fields=ad_id,ad_name,campaign_name,spend&time_increment=1&limit=500&time_range=${range}`;
+  const rows = [];
+  for (let page = 0; url && page < 40; page++) {
+    const d = await graphGet(url);
+    rows.push(...(Array.isArray(d.data) ? d.data : []));
+    url = d.paging && d.paging.next ? String(d.paging.next) : '';
+    if (url && !url.startsWith('https://graph.facebook.com/')) url = '';
+  }
+  // Only once everything arrived: the days that were read replace what was
+  // kept for them, so a day Meta took back does not linger.
+  for (const ad of Object.values(ads)) {
+    for (const day of Object.keys(ad.days || {})) if (day >= since && day <= until) delete ad.days[day];
+  }
+  for (const r of rows) {
+    const id = String(r.ad_id || '').replace(/[^0-9]/g, '').slice(0, 32);
+    const day = String(r.date_start || '');
+    const sum = Math.round(Number(r.spend) * 100) / 100;
+    if (!id || !/^\d{4}-\d{2}-\d{2}$/.test(day) || !(sum > 0)) continue;
+    const ad = ads[id] || (ads[id] = { name: '', campaign: '', days: {} });
+    ad.name = String(r.ad_name || ad.name || '').slice(0, 160);
+    ad.campaign = String(r.campaign_name || ad.campaign || '').slice(0, 160);
+    ad.days[day] = Math.round(((ad.days[day] || 0) + sum) * 100) / 100;
+  }
+  await kvSet('ad_days', { at: new Date().toISOString(), ads });
+}
+function spendSoon(force) {
+  if (!META_ADS_TOKEN || !pool) return null;
+  if (spendState.running) return spendState.running;
+  if (!force && Date.now() - spendState.lastTry < 5 * 60 * 1000) return null;
+  spendState.lastTry = Date.now();
+  spendState.running = refreshSpend()
+    .then(() => { spendState.error = null; },
+      e => { spendState.error = String((e && e.message) || e).slice(0, 300); console.warn(`ad spend: ${spendState.error}`); })
+    .finally(() => { spendState.running = null; });
+  return spendState.running;
+}
+const spendAnswer = kept => ({
+  configured: Boolean(META_ADS_TOKEN), at: kept.at || null, error: spendState.error,
+  ads: kept.ads && typeof kept.ads === 'object' ? kept.ads : {},
+});
+if (META_ADS_TOKEN) setInterval(() => { ensureSchema().then(() => spendSoon(false)).catch(() => {}); }, SPEND_EVERY).unref();
 let vapid = null;
 async function vapidKeys() {
   if (vapid) return vapid;

@@ -262,7 +262,7 @@ function countLead(r, l, now) {
 }
 const addSpend = (r, n) => { r.spend = Math.round(((r.spend || 0) + n) * 100) / 100; };
 
-export function costReport(everyLead, { from = '', to = '' } = {}, days = {}, names = {}, now = Date.now()) {
+export function costReport(everyLead, { from = '', to = '' } = {}, days = {}, names = {}, off = [], now = Date.now()) {
   const inRange = day => (!from || day >= from) && (!to || day <= to);
   const leads = everyLead.filter(l => !l.contactOnly && inRange(isoDay(l.createdAt)));
   const rows = LEAD_SOURCES.map(s => ({ ...s, ...emptyRow(), ads: new Map() }));
@@ -280,14 +280,18 @@ export function costReport(everyLead, { from = '', to = '' } = {}, days = {}, na
     const ad = adInfo(l.adId, names, l.adNames);
     countLead(adRow(src, l.adId || '', !ad ? 'בלי מזהה מודעה' : ad.code ? `${ad.code} · ${ad.videoName}` : ad.label), l, now);
   }
-  let spendTo = '';
+  // Every campaign that spent in the period is listed, counted or not, so
+  // that one which has nothing to do with customers can be switched off.
+  const campaigns = new Map();
   for (const [id, ad] of Object.entries(days || {})) {
-    let sum = 0, any = false;
-    for (const [day, v] of Object.entries(ad.days || {})) {
-      if (day > spendTo) spendTo = day;
-      if (inRange(day)) { sum += Number(v) || 0; any = true; }
-    }
-    if (!any || !sum) continue;
+    let sum = 0;
+    for (const [day, v] of Object.entries(ad.days || {})) if (inRange(day)) sum += Number(v) || 0;
+    if (!sum) continue;
+    const name = String(ad.campaign || '').trim() || 'בלי שם';
+    const c = campaigns.get(name) || { name, spend: 0, off: off.includes(name) };
+    c.spend = Math.round((c.spend + sum) * 100) / 100;
+    campaigns.set(name, c);
+    if (c.off) continue;
     const src = byId[adSource(id, ad)];
     const info = adInfo(id, names);
     const short = String(ad.name || '').split('|').map(x => x.trim()).filter(Boolean);
@@ -315,5 +319,5 @@ export function costReport(everyLead, { from = '', to = '' } = {}, days = {}, na
   const intake = [...questions.entries()].map(([question, answers]) => ({
     question, answers: [...answers.values()].sort((a, b) => b.leads - a.leads),
   }));
-  return { rows, total, intake, spendTo };
+  return { rows, total, intake, campaigns: [...campaigns.values()].sort((a, b) => b.spend - a.spend) };
 }

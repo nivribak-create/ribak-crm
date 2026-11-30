@@ -38,3 +38,5 @@ export const saveLead = lead => req('PUT', `/leads/${encodeURIComponent(lead.id)
 export const removeLead = id => req('DELETE', `/leads/${encodeURIComponent(id)}`);
 export const replaceLeads = leads => req('PUT', '/leads', { leads });
 export const saveSettings = settings => req('PUT', '/settings', settings);
+export const fetchAdSpend = () => req('GET', '/ad-spend');
+export const refreshAdSpend = () => req('POST', '/ad-spend/refresh', {});

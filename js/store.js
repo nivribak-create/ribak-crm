@@ -525,35 +525,32 @@ export function saveAdSpend(map) {
   return Object.keys(byAd).length;
 }
 
-// What each ad cost on each day, as Meta reports it. Kept by day so that any
-// period of leads can be set against the money spent in that same period.
-export const getAdDays = () => {
-  const v = state.settings.adDays;
-  return v && typeof v === 'object' && v.ads && typeof v.ads === 'object' ? v : { at: null, ads: {} };
-};
-// `list` is [{ id, name, campaign, days: { 'yyyy-mm-dd': ₪ } }]. Days that
-// arrive replace the same days already kept; other days stay.
-export function saveAdDays(list) {
-  const ads = { ...getAdDays().ads };
-  let total = 0, count = 0;
-  for (const a of Array.isArray(list) ? list : []) {
-    const id = String(a && a.id || '').replace(/[^0-9]/g, '').slice(0, 32);
-    if (!id || !a.days || typeof a.days !== 'object') continue;
-    const days = { ...((ads[id] || {}).days || {}) };
-    for (const [day, v] of Object.entries(a.days)) {
-      const sum = Math.round(Number(v) * 100) / 100;
-      if (/^\d{4}-\d{2}-\d{2}$/.test(day) && sum >= 0) { days[day] = sum; total += sum; }
-    }
-    ads[id] = {
-      name: String(a.name || (ads[id] || {}).name || '').trim().slice(0, 160),
-      campaign: String(a.campaign || (ads[id] || {}).campaign || '').trim().slice(0, 160),
-      days,
-    };
-    count++;
-  }
-  if (!count) return null;
-  commit(state.leads, { ...state.settings, adDays: { at: nowIso(), ads } }, { settings: true });
-  return { count, total: Math.round(total * 100) / 100 };
+// What each ad cost on each day. The server reads it from Meta by itself
+// once an hour; this side only asks the server for its latest copy, so the
+// money is always current and nobody copies a number.
+let adSpend = { configured: false, at: null, error: null, ads: {}, asked: 0 };
+export const getAdDays = () => adSpend;
+export async function loadAdSpend({ force = false } = {}) {
+  if (state.mode !== 'remote' || !state.auth) return adSpend;
+  if (!force && Date.now() - adSpend.asked < 5 * 60 * 1000) return adSpend;
+  adSpend = { ...adSpend, asked: Date.now() };
+  try {
+    const d = await (force ? api.refreshAdSpend() : api.fetchAdSpend());
+    adSpend = { configured: Boolean(d.configured), at: d.at || null, error: d.error || null,
+      ads: d.ads && typeof d.ads === 'object' ? d.ads : {}, asked: Date.now() };
+    notify();
+  } catch (e) { if (e.status === 401) setState({ auth: false }); }
+  return adSpend;
+}
+// Not every campaign is there to bring customers — one may be looking for a
+// kitchen to rent. Those are switched off by name, and their money is then
+// left out of what a customer costs.
+export const getCampaignsOff = () => (Array.isArray(state.settings.adCampaignsOff) ? state.settings.adCampaignsOff : []);
+export function setCampaignOff(name, off) {
+  const key = String(name || '').trim().slice(0, 160);
+  if (!key) return;
+  const list = getCampaignsOff().filter(c => c !== key);
+  commit(state.leads, { ...state.settings, adCampaignsOff: off ? [...list, key].slice(-60) : list }, { settings: true });
 }
 
 export const getAds = () => (state.settings.ads && typeof state.settings.ads === 'object' ? state.settings.ads : {});
