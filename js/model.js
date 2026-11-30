@@ -71,7 +71,7 @@ export function lastAction(l) {
   const t0 = born ? new Date(born.t).getTime() : 0;
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
-    if (e.type === 'created' || e.type === 'imported') continue;
+    if (e.type === 'created' || e.type === 'imported' || e.type === 'meta') continue;
     if (new Date(e.t).getTime() - t0 <= 1000) continue;
     return e;
   }
@@ -398,6 +398,7 @@ export const EVENT_LABELS = {
   ordered:  'הזמין משלוח',
   declined: 'ענה: לא הפעם',
   optout:   'ביקש הסרה מהודעות',
+  meta:     'נשלח לפייסבוק',
   paid:     'תשלום',
   confirmed: 'ההזמנה נסגרה איתו',
 };

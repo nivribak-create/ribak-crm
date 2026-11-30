@@ -8,6 +8,14 @@
 //   CRM_PASSWORD      – the shared login password
 //   SESSION_SECRET    – optional; random string used to sign session cookies
 //   SESSION_DAYS      – optional; how long a login lasts (default 30)
+//   META_TEST_EVENT_CODE – optional; while set, every lead that moves on in
+//                       the pipeline is told to Meta as a TEST event, seen
+//                       only under Test events in Events Manager.
+//   META_CAPI_LIVE    – optional; "1" sends the same events for real. It
+//                       has no effect while META_TEST_EVENT_CODE is set.
+//   META_CAPI_TOKEN   – optional; a token that may send events to the
+//                       dataset. Falls back to META_ADS_TOKEN.
+//   META_PIXEL_ID     – optional; the dataset the events go to.
 //   META_ADS_TOKEN    – optional; a Meta system-user token with ads_read.
 //                       With it the spend of every ad is read from Meta
 //                       every hour, with nobody copying numbers over.
@@ -71,6 +79,19 @@ async function ensureSchema() {
   await pool.query(`CREATE TABLE IF NOT EXISTS server_kv (
       k VARCHAR(64) NOT NULL PRIMARY KEY,
       v MEDIUMTEXT NOT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
+  // What was told to Meta about each lead. One row per lead, event and mode,
+  // so that each event is sent once, and a test send never stands in for
+  // the real one.
+  await pool.query(`CREATE TABLE IF NOT EXISTS meta_events (
+      lead_id VARCHAR(40) NOT NULL,
+      name VARCHAR(40) NOT NULL,
+      mode VARCHAR(8) NOT NULL,
+      status VARCHAR(16) NOT NULL,
+      tries INT NOT NULL DEFAULT 0,
+      sent_at DATETIME(3) NULL,
+      detail VARCHAR(300) NULL,
+      PRIMARY KEY (lead_id, name, mode)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`);
   schemaReady = true;
   lastDbError = null;
@@ -255,6 +276,14 @@ leadsRouter.get('/ad-spend', wrap(async (req, res) => {
   }
   res.json(spendAnswer(kept));
 }));
+leadsRouter.get('/meta-events', wrap(async (req, res) => {
+  const [rows] = await pool.query('SELECT name, mode, status, COUNT(*) AS n FROM meta_events GROUP BY name, mode, status');
+  res.json({ mode: CAPI_MODE || 'off', token: Boolean(CAPI_TOKEN), pixel: CAPI_PIXEL, ...capiState, counts: rows });
+}));
+leadsRouter.post('/meta-events/run', wrap(async (req, res) => {
+  await capiSweep();
+  res.json({ mode: CAPI_MODE || 'off', ...capiState });
+}));
 leadsRouter.post('/ad-spend/refresh', wrap(async (req, res) => {
   await spendSoon(true);
   res.json(spendAnswer((await kvGet('ad_days')) || { at: null, ads: {} }));
@@ -275,7 +304,7 @@ leadsRouter.put('/leads/:id', wrap(async (req, res) => {
       const stored = JSON.parse(prev[0].data);
       const key = e => `${e.t}|${e.type}`;
       const have = new Set((lead.events || []).map(key));
-      const missed = (stored.events || []).filter(e => e.via === 'link' && !have.has(key(e)));
+      const missed = (stored.events || []).filter(e => (e.via === 'link' || e.type === 'meta') && !have.has(key(e)));
       if (missed.length) {
         lead.events = [...(lead.events || []), ...missed].sort((a, b) => (a.t < b.t ? -1 : 1));
         if (missed.some(e => e.type === 'optout')) lead.noMarketing = true;
@@ -577,6 +606,142 @@ const spendAnswer = kept => ({
   ads: kept.ads && typeof kept.ads === 'object' ? kept.ads : {},
 });
 if (META_ADS_TOKEN) setInterval(() => { ensureSchema().then(() => spendSoon(false)).catch(() => {}); }, SPEND_EVERY).unref();
+
+// ---- telling Meta which leads turned out well -----------------------------
+// Meta only ever sees the form being sent. What happened after — a real
+// sales call, a first week, a second — is known only here. Every few
+// minutes the leads that came from ads are looked over, and each step a
+// lead has reached is sent to Meta once, through the Conversions API.
+// Nobody marks anything: the step a lead is on is the signal.
+const CAPI_TEST = cleanEnv(process.env.META_TEST_EVENT_CODE);
+const CAPI_MODE = CAPI_TEST ? 'test' : cleanEnv(process.env.META_CAPI_LIVE) === '1' ? 'live' : '';
+const CAPI_TOKEN = cleanEnv(process.env.META_CAPI_TOKEN) || META_ADS_TOKEN;
+const CAPI_PIXEL = cleanEnv(process.env.META_PIXEL_ID).replace(/[^0-9]/g, '') || '1464953784867877';
+const CAPI_EVERY = 5 * 60 * 1000;
+// Meta refuses an event that happened more than seven days before it is sent.
+const CAPI_WINDOW = 7 * 86400000 - 60 * 60 * 1000;
+// A card moved forward and straight back was a slip of the hand; waiting a
+// few minutes keeps it from being reported as a sale.
+const CAPI_SETTLE = 3 * 60 * 1000;
+const CAPI_STAGES = ['new', 'followup', 'pitched', 'trial', 'delivered', 'repeat', 'subscribed'];
+const stageAt = id => CAPI_STAGES.indexOf(id);
+const CAPI_EVENTS = [
+  { name: 'QualifiedLead', label: 'ליד איכותי', from: 'pitched' },
+  { name: 'TrialWeek', label: 'שבוע ניסיון', from: 'trial' },
+  { name: 'SecondWeek', label: 'שבוע נוסף', from: 'repeat' },
+];
+const RULED_OUT = new Set(['invalid', 'irrelevant', 'out_of_area']);
+const capiState = { running: false, lastRun: null, sent: 0, failed: 0, lastError: null };
+const sha256 = s => crypto.createHash('sha256').update(String(s)).digest('hex');
+
+// Only people an ad brought in: their result is what Meta can learn from.
+const fromAd = l => !l.contactOnly && !String(l.influencer || '').trim() && l.via !== 'magnet'
+  && (l.adId || l.fbc || l.fbp || l.source === 'אינסטגרם – ממומן' || /^דף נחיתה/.test(String(l.notes || '').trim()));
+
+// When the lead first stood on this step or past it. The second week also
+// counts when a further order is on the timeline.
+function reachedAt(l, from) {
+  const events = Array.isArray(l.events) ? l.events : [];
+  if (stageAt(l.stage) < stageAt(from)) {
+    if (from !== 'repeat') return null;
+    const o = events.find(e => e.type === 'ordered' && !e.imported && e.via !== 'link');
+    return o ? o.t : null;
+  }
+  const e = events.find(x => !x.imported && (x.type === 'advanced' || x.type === 'moved') && stageAt(x.stage) >= stageAt(from));
+  return e ? e.t : null;
+}
+
+function capiPayload(l, ev, at) {
+  const digits = String(l.phone || '').replace(/\D/g, '');
+  const ph = digits.startsWith('972') ? digits : digits.startsWith('0') ? `972${digits.slice(1)}` : digits;
+  const leadId = Array.isArray(l.leadgenIds) && l.leadgenIds[0] ? Number(l.leadgenIds[0]) : null;
+  return {
+    event_name: ev.name,
+    event_time: Math.floor(new Date(at).getTime() / 1000),
+    event_id: `${l.id}:${ev.name}`,
+    action_source: 'system_generated',
+    user_data: {
+      ...(ph.length >= 11 ? { ph: [sha256(ph)] } : {}),
+      country: [sha256('il')],
+      external_id: [sha256(l.id)],
+      ...(l.fbp ? { fbp: l.fbp } : {}),
+      ...(l.fbc ? { fbc: l.fbc } : {}),
+      ...(leadId ? { lead_id: leadId } : {}),
+    },
+    custom_data: { event_source: 'crm', lead_event_source: 'Ribak CRM' },
+  };
+}
+
+async function capiSend(event) {
+  const r = await fetch(`https://graph.facebook.com/${cleanEnv(process.env.META_GRAPH_VERSION) || 'v27.0'}/${CAPI_PIXEL}/events`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${CAPI_TOKEN}` },
+    body: JSON.stringify({ data: [event], ...(CAPI_MODE === 'test' ? { test_event_code: CAPI_TEST } : {}) }),
+    signal: AbortSignal.timeout(15000),
+  });
+  const d = await r.json().catch(() => null);
+  if (!r.ok || !d || d.error || !(d.events_received >= 1)) {
+    throw new Error((d && d.error && (d.error.error_user_msg || d.error.message)) || `Meta answered ${r.status}`);
+  }
+  return d;
+}
+
+// A line on the lead's own timeline, so whoever opens the card sees what
+// Meta was told and when.
+async function capiNote(leadId, ev, ok, detail) {
+  const [rows] = await pool.query('SELECT data FROM leads WHERE id = ?', [leadId]);
+  if (!rows.length) return;
+  let l;
+  try { l = JSON.parse(rows[0].data); } catch { return; }
+  l.events = [...(l.events || []), { t: new Date().toISOString(), type: 'meta', name: ev.name, label: ev.label, ok, test: CAPI_MODE === 'test', ...(detail ? { text: detail } : {}) }];
+  await pool.query('UPDATE leads SET data = ? WHERE id = ?', [JSON.stringify(l), leadId]);
+}
+
+async function capiSweep() {
+  if (!CAPI_MODE || !CAPI_TOKEN || !pool || capiState.running) return;
+  capiState.running = true;
+  try {
+    await ensureSchema();
+    const [rows] = await pool.query('SELECT data FROM leads');
+    const [done] = await pool.query('SELECT lead_id, name, status, tries FROM meta_events WHERE mode = ?', [CAPI_MODE]);
+    const log = new Map(done.map(r => [`${r.lead_id}|${r.name}`, r]));
+    const now = Date.now();
+    for (const row of rows) {
+      let l;
+      try { l = JSON.parse(row.data); } catch { continue; }
+      if (!l || !fromAd(l) || (l.status === 'lost' && RULED_OUT.has(l.lostReason))) continue;
+      for (const ev of CAPI_EVENTS) {
+        const at = reachedAt(l, ev.from);
+        if (!at) continue;
+        const age = now - new Date(at).getTime();
+        if (!(age >= CAPI_SETTLE && age <= CAPI_WINDOW)) continue;
+        const prev = log.get(`${l.id}|${ev.name}`);
+        if (prev && (prev.status === 'sent' || prev.tries >= 5)) continue;
+        try {
+          await capiSend(capiPayload(l, ev, at));
+          await pool.query(`INSERT INTO meta_events (lead_id, name, mode, status, tries, sent_at, detail) VALUES (?, ?, ?, 'sent', 1, ?, NULL)
+            ON DUPLICATE KEY UPDATE status = 'sent', tries = tries + 1, sent_at = VALUES(sent_at), detail = NULL`, [l.id, ev.name, CAPI_MODE, toSqlDate(new Date().toISOString())]);
+          capiState.sent++;
+          await capiNote(l.id, ev, true).catch(() => {});
+        } catch (e) {
+          // A failure never stops the work in the CRM: it is written down and
+          // tried again on the next round, up to five times.
+          const msg = String((e && e.message) || e).slice(0, 280);
+          capiState.failed++;
+          capiState.lastError = msg;
+          await pool.query(`INSERT INTO meta_events (lead_id, name, mode, status, tries, detail) VALUES (?, ?, ?, 'failed', 1, ?)
+            ON DUPLICATE KEY UPDATE status = 'failed', tries = tries + 1, detail = VALUES(detail)`, [l.id, ev.name, CAPI_MODE, msg]);
+          if (!prev) await capiNote(l.id, ev, false, msg).catch(() => {});
+          console.warn(`meta event ${ev.name} for ${l.id}: ${msg}`);
+        }
+      }
+    }
+  } finally {
+    capiState.running = false;
+    capiState.lastRun = new Date().toISOString();
+  }
+}
+if (CAPI_MODE) setInterval(() => { capiSweep().catch(e => console.warn(`meta events: ${e.message}`)); }, CAPI_EVERY).unref();
 let vapid = null;
 async function vapidKeys() {
   if (vapid) return vapid;
