@@ -284,6 +284,14 @@ leadsRouter.post('/meta-events/run', wrap(async (req, res) => {
   await capiSweep();
   res.json({ mode: CAPI_MODE || 'off', ...capiState });
 }));
+// While testing, the same events can be sent again so they show up on a
+// Test events screen opened after the first send. Never touches real sends.
+leadsRouter.post('/meta-events/retest', wrap(async (req, res) => {
+  if (CAPI_MODE !== 'test') return res.status(409).json({ error: 'not_in_test_mode', code: 'not_in_test_mode' });
+  await pool.query("DELETE FROM meta_events WHERE mode = 'test'");
+  await capiSweep();
+  res.json({ mode: CAPI_MODE, ...capiState });
+}));
 leadsRouter.post('/ad-spend/refresh', wrap(async (req, res) => {
   await spendSoon(true);
   res.json(spendAnswer((await kvGet('ad_days')) || { at: null, ads: {} }));
