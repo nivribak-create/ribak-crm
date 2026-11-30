@@ -1,5 +1,5 @@
 // Lead dialogs and the detail drawer — shared by every view.
-import { STAGES, STAGE_BY_ID, stageIndex, nextStage, LOST_REASONS, reasonLabel, SOURCES, INFLUENCER_SOURCE, STATUS, EVENT_LABELS, FINAL_STAGE, INFLUENCER_STATUSES, COLLAB_RE, handleFrom, DISQUALIFYING, talkedTo, onColdBoard, deliveryWeek, subscriptionWeek, adInfo, payments, paidTotal, isPaying } from './model.js';
+import { STAGES, STAGE_BY_ID, stageIndex, nextStage, LOST_REASONS, reasonLabel, SOURCES, INFLUENCER_SOURCE, STATUS, EVENT_LABELS, FINAL_STAGE, INFLUENCER_STATUSES, COLLAB_RE, handleFrom, DISQUALIFYING, talkedTo, onColdBoard, deliveryWeek, subscriptionWeek, adInfo, payments, paidTotal, isPaying, intakeOf } from './model.js';
 import * as store from './store.js';
 import { openModal, confirmDialog, toast, field, select, formData, copyBtn } from './ui.js';
 import { openScript } from './callscript.js';
@@ -16,6 +16,13 @@ function adLine(lead) {
     : ad.known ? [ad.campaign, ad.adset, ad.label].filter(Boolean).join(' · ')
     : `מודעה לא מזוהה (${ad.id})`;
   return `<div class="drawer__week ${ad.known ? 'muted' : 'drawer__week--warn'}">💰 ליד ממומן · ${esc(what)}</div>`;
+}
+
+// What she answered on the landing page, in sight before the call.
+function intakeLine(lead) {
+  const answers = intakeOf(lead);
+  if (!answers.length) return '';
+  return `<div class="intake" aria-label="מה ענתה בדף הנחיתה">${answers.map(([q, a]) => `<span class="intake__item"><span class="muted">${esc(q)}:</span> <b>${esc(a)}</b></span>`).join('')}</div>`;
 }
 
 const money = n => `₪${fmtNum(n)}`;
@@ -539,6 +546,7 @@ function paintDrawer(panel) {
         <h2 class="drawer__name">${esc(lead.name)}</h2>
         <div class="drawer__sub">${statusTag}<span class="muted">נכנס ${fmtDateLong(lead.createdAt)} · ${esc(lead.source)}${lead.influencer ? ' · ' + esc(lead.influencer) : ''}</span></div>
         ${adLine(lead)}
+        ${intakeLine(lead)}
         ${payLine(lead)}
         ${deliveryWeek(lead) ? `<div class="drawer__week muted">🍲 ${stageIndex(lead.stage) === stageIndex('trial') ? 'מקבל את האוכל' : 'קיבל את האוכל'} ביום ראשון ${esc(fmtDate(deliveryWeek(lead)))}${subscriptionWeek(lead) && !everSubscribedSafe(lead) ? ` · מועמד למנוי של ${esc(fmtDate(subscriptionWeek(lead)))}` : ''}
           <button class="linkish" data-act="week" data-id="${lead.id}">שנה שבוע</button></div>` : ''}

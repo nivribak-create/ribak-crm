@@ -12,6 +12,7 @@ import * as leads from './views/leads.js';
 import * as triage from './views/triage.js';
 import * as influencers from './views/influencers.js';
 import * as magnet from './views/magnet.js';
+import * as cost from './views/cost.js';
 
 const VIEWS = {
   dashboard: { title: 'לוח בקרה', render: dashboard.render },
@@ -21,6 +22,7 @@ const VIEWS = {
   triage:    { title: 'מיון מהיר', render: triage.render },
   influencers: { title: 'משפיענים', render: influencers.render },
   magnet:    { title: 'מגנט',      render: magnet.render },
+  cost:      { title: 'עלות לקוחה', render: cost.render },
 };
 
 const main = document.getElementById('view');

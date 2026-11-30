@@ -525,6 +525,37 @@ export function saveAdSpend(map) {
   return Object.keys(byAd).length;
 }
 
+// What each ad cost on each day, as Meta reports it. Kept by day so that any
+// period of leads can be set against the money spent in that same period.
+export const getAdDays = () => {
+  const v = state.settings.adDays;
+  return v && typeof v === 'object' && v.ads && typeof v.ads === 'object' ? v : { at: null, ads: {} };
+};
+// `list` is [{ id, name, campaign, days: { 'yyyy-mm-dd': ₪ } }]. Days that
+// arrive replace the same days already kept; other days stay.
+export function saveAdDays(list) {
+  const ads = { ...getAdDays().ads };
+  let total = 0, count = 0;
+  for (const a of Array.isArray(list) ? list : []) {
+    const id = String(a && a.id || '').replace(/[^0-9]/g, '').slice(0, 32);
+    if (!id || !a.days || typeof a.days !== 'object') continue;
+    const days = { ...((ads[id] || {}).days || {}) };
+    for (const [day, v] of Object.entries(a.days)) {
+      const sum = Math.round(Number(v) * 100) / 100;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(day) && sum >= 0) { days[day] = sum; total += sum; }
+    }
+    ads[id] = {
+      name: String(a.name || (ads[id] || {}).name || '').trim().slice(0, 160),
+      campaign: String(a.campaign || (ads[id] || {}).campaign || '').trim().slice(0, 160),
+      days,
+    };
+    count++;
+  }
+  if (!count) return null;
+  commit(state.leads, { ...state.settings, adDays: { at: nowIso(), ads } }, { settings: true });
+  return { count, total: Math.round(total * 100) / 100 };
+}
+
 export const getAds = () => (state.settings.ads && typeof state.settings.ads === 'object' ? state.settings.ads : {});
 export function saveAds(map) {
   const clean = {};
@@ -627,6 +658,14 @@ function normalizeLead(raw) {
     roundToken: /^[a-z0-9]{8,64}$/.test(raw.roundToken || '') ? raw.roundToken : '',
     deliveryWeek: /^\d{4}-\d{2}-\d{2}$/.test(raw.deliveryWeek || '') ? raw.deliveryWeek : '',
     adId: String(raw.adId || '').replace(/[^0-9]/g, '').slice(0, 32),
+    // Meta's browser id and click id, as the landing page sent them.
+    ...(/^fb\.[0-9]\./.test(raw.fbp || '') ? { fbp: String(raw.fbp).slice(0, 440) } : {}),
+    ...(/^fb\.[0-9]\./.test(raw.fbc || '') ? { fbc: String(raw.fbc).slice(0, 440) } : {}),
+    // The landing page's questions, kept apart from the note so that
+    // editing the note cannot lose them.
+    ...(Array.isArray(raw.intake) && raw.intake.length ? {
+      intake: raw.intake.filter(a => Array.isArray(a) && a[0] && a[1]).slice(0, 12).map(a => [String(a[0]).slice(0, 60), String(a[1]).slice(0, 60)]),
+    } : {}),
     // What the ad was called, when whoever sent the lead knew it.
     ...(raw.adNames && typeof raw.adNames === 'object' && String(raw.adNames.ad || '').trim() ? {
       adNames: Object.fromEntries(['ad', 'adset', 'campaign'].map(k => [k, String(raw.adNames[k] || '').trim().slice(0, 160)])),

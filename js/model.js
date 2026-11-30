@@ -152,6 +152,7 @@ const TEST_ADS = {
   '120253935157190236': ['dm', 2],
   '120253935157530236': ['dm', 3],
   '120253935158430236': ['dm', 4],
+  '120253961390790236': ['dm', 5],
 };
 // Paused before the test began. A lead carrying one of these was paid for,
 // but belongs to neither arm and is not a surprise worth flagging.
@@ -185,6 +186,55 @@ export function adInfo(adId, names = {}, own = null) {
 // A video does not have to run on both arms, so a missing pair is skipped.
 export const testAds = () => AD_ARMS.flatMap(a => AD_VIDEOS.map(v =>
   adInfo(Object.keys(TEST_ADS).find(id => TEST_ADS[id][0] === a.id && TEST_ADS[id][1] === v.n)))).filter(Boolean);
+// ---- where a lead came from, for counting what a customer costs ----------
+// Four doors, and each lead belongs to exactly one. An influencer's link is
+// checked first: the magnet form posts through the landing page's door too.
+export const LEAD_SOURCES = [
+  { id: 'lp', label: 'דף נחיתה' },
+  { id: 'dm', label: 'הודעות באינסטגרם' },
+  { id: 'infl', label: 'משפיענים' },
+  { id: 'other', label: 'אחר' },
+];
+export function leadSource(l) {
+  if (String(l.influencer || '').trim() || viaMagnet(l) || l.source === INFLUENCER_SOURCE) return 'infl';
+  if (/^דף נחיתה/.test(String(l.notes || '').trim()) || (TEST_ADS[l.adId] || [])[0] === 'lp') return 'lp';
+  return l.source === SOURCES[0] ? 'dm' : 'other';
+}
+// The same split for money: an ad pays for the landing page when its own
+// name or its campaign's says so, and for Instagram messages otherwise.
+export const adSource = (id, ad = {}) => ((TEST_ADS[id] || [])[0] === 'lp'
+  || /דף נחיתה/.test(`${ad.name || ''} ${ad.campaign || ''}`) ? 'lp' : 'dm');
+
+// Bought again after the first week: moved on to "another week", or has an
+// order on the timeline. A yes pressed in a link is only a hand raised
+// until someone closed it.
+export const continued = l => stageIndex(l.stage) >= stageIndex('repeat')
+  || (l.events || []).some(e => e.type === 'ordered' && !e.imported
+    && (e.via !== 'link' || (l.events || []).some(c => c.type === 'confirmed' && c.t >= e.t)));
+
+// Did a first week turn into a second? 'yes', 'no', or 'early' — someone
+// whose food arrived less than a week ago has not had the chance to order
+// again, and counting her as a customer who left would be a lie.
+export function secondWeek(l, now = Date.now()) {
+  if (stageIndex(l.stage) < stageIndex('trial')) return null;
+  if (continued(l)) return 'yes';
+  if (l.status !== 'active') return 'no';
+  const w = deliveryWeek(l);
+  return w && now >= new Date(`${w}T00:00:00`).getTime() + 7 * 86400000 ? 'no' : 'early';
+}
+
+// What the landing page asks before the call arrives inside the lead's
+// note: "דף נחיתה · אזור: השרון · בתפריט תזונה: כן · …". Read into pairs.
+export function parseIntake(notes) {
+  const s = String(notes || '').trim();
+  if (!/^דף נחיתה/.test(s)) return [];
+  return s.split(/\s*·\s*/).slice(1).map(p => {
+    const i = p.indexOf(':');
+    return i > 0 ? [p.slice(0, i).trim().slice(0, 60), p.slice(i + 1).trim().slice(0, 60)] : null;
+  }).filter(a => a && a[0] && a[1]).slice(0, 12);
+}
+export const intakeOf = l => (Array.isArray(l.intake) && l.intake.length ? l.intake : parseIntake(l.notes));
+
 // ---- payments ------------------------------------------------------------
 // A payment is a line on the timeline like everything else. Closing a trial
 // week is itself a payment, so a customer counts as paying from that step on

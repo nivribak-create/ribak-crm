@@ -3,7 +3,7 @@
 // so "conversion in the last 30 days" means "of leads that came in during
 // the last 30 days, how many closed".
 
-import { STAGES, stageIndex, LOST_REASONS, reasonLabel, SOURCES, everSubscribed, OUTCOMES, outcomeOf, DISQUALIFYING, viaMagnet } from './model.js';
+import { STAGES, stageIndex, LOST_REASONS, reasonLabel, SOURCES, everSubscribed, OUTCOMES, outcomeOf, DISQUALIFYING, viaMagnet, LEAD_SOURCES, leadSource, adSource, secondWeek, talkedTo, intakeOf, adInfo } from './model.js';
 import { dayStart, addDays, daysBetween, pct1, nextDeadline, isoDay, isParked } from './util.js';
 
 export const RANGES = [
@@ -238,4 +238,82 @@ function median(xs) {
   const s = [...xs].sort((a, b) => a - b);
   const mid = Math.floor(s.length / 2);
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+
+// ---- what a customer costs ------------------------------------------------
+// One row per door a lead came through, and under it one per ad. A lead is
+// counted in the period it arrived in, and money in the period it was spent
+// in, so the two can be divided. `days` is store.getAdDays().ads.
+const emptyRow = () => ({ leads: 0, disq: 0, answered: 0, pitched: 0, trial: 0, delivered: 0, cont: 0, subs: 0, early: 0, known: 0, occasional: 0, spend: null });
+function countLead(r, l, now) {
+  r.leads++;
+  if (l.status === 'lost' && DISQUALIFYING.has(l.lostReason)) r.disq++;
+  if (talkedTo(l)) r.answered++;
+  if (stageIndex(l.stage) >= stageIndex('pitched')) r.pitched++;
+  const second = secondWeek(l, now);
+  if (!second) return;
+  r.trial++;
+  if (stageIndex(l.stage) >= stageIndex('delivered')) r.delivered++;
+  if (everSubscribed(l) || l.stage === 'subscribed') r.subs++;
+  if (second === 'early') { r.early++; return; }
+  r.known++;
+  if (second === 'yes') r.cont++;
+  else if (l.status === 'occasional') r.occasional++;
+}
+const addSpend = (r, n) => { r.spend = Math.round(((r.spend || 0) + n) * 100) / 100; };
+
+export function costReport(everyLead, { from = '', to = '' } = {}, days = {}, names = {}, now = Date.now()) {
+  const inRange = day => (!from || day >= from) && (!to || day <= to);
+  const leads = everyLead.filter(l => !l.contactOnly && inRange(isoDay(l.createdAt)));
+  const rows = LEAD_SOURCES.map(s => ({ ...s, ...emptyRow(), ads: new Map() }));
+  const byId = Object.fromEntries(rows.map(r => [r.id, r]));
+  const total = { id: 'total', label: 'סה"כ', ...emptyRow() };
+  const adRow = (src, id, label) => {
+    if (!src.ads.has(id)) src.ads.set(id, { id, label, ...emptyRow() });
+    return src.ads.get(id);
+  };
+  for (const l of leads) {
+    const src = byId[leadSource(l)];
+    countLead(src, l, now);
+    countLead(total, l, now);
+    if (src.id !== 'lp' && src.id !== 'dm') continue;
+    const ad = adInfo(l.adId, names, l.adNames);
+    countLead(adRow(src, l.adId || '', !ad ? 'בלי מזהה מודעה' : ad.code ? `${ad.code} · ${ad.videoName}` : ad.label), l, now);
+  }
+  let spendTo = '';
+  for (const [id, ad] of Object.entries(days || {})) {
+    let sum = 0, any = false;
+    for (const [day, v] of Object.entries(ad.days || {})) {
+      if (day > spendTo) spendTo = day;
+      if (inRange(day)) { sum += Number(v) || 0; any = true; }
+    }
+    if (!any || !sum) continue;
+    const src = byId[adSource(id, ad)];
+    const info = adInfo(id, names);
+    const short = String(ad.name || '').split('|').map(x => x.trim()).filter(Boolean);
+    const label = info && info.code ? `${info.code} · ${info.videoName}`
+      : short.length > 1 ? `${short[0]} · ${short[short.length - 1]}` : short[0] || id;
+    addSpend(adRow(src, id, label), sum);
+    addSpend(src, sum);
+    addSpend(total, sum);
+  }
+  for (const r of rows) {
+    r.ads = [...r.ads.values()].sort((a, b) => (b.spend || 0) - (a.spend || 0) || b.leads - a.leads);
+  }
+
+  // Which answers on the landing page go with a customer who buys: every
+  // question that arrived, and what became of the leads behind each answer.
+  const questions = new Map();
+  for (const l of leads) {
+    for (const [q, answer] of intakeOf(l)) {
+      if (!questions.has(q)) questions.set(q, new Map());
+      const answers = questions.get(q);
+      if (!answers.has(answer)) answers.set(answer, { answer, ...emptyRow() });
+      countLead(answers.get(answer), l, now);
+    }
+  }
+  const intake = [...questions.entries()].map(([question, answers]) => ({
+    question, answers: [...answers.values()].sort((a, b) => b.leads - a.leads),
+  }));
+  return { rows, total, intake, spendTo };
 }

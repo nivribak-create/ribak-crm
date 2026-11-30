@@ -1190,3 +1190,24 @@ body.is-dragging-card { user-select: none; -webkit-user-select: none; }
   content: ''; position: absolute; top: 7px; inset-inline-end: 7px;
   width: 7px; height: 7px; border-radius: 50%; background: currentColor;
 }
+
+/* what a customer costs */
+.table--cost td, .table--cost th { padding: 12px 10px; }
+.table--cost .cost-row { cursor: pointer; }
+.table--cost .cost-row:hover td, .table--cost .cost-row.is-open td { background: var(--surface-2); }
+.cost-toggle { all: unset; cursor: pointer; font-weight: 600; }
+.cost-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+.cost-caret { display: inline-block; width: 1em; color: var(--muted); }
+.table--cost .cost-total td { font-weight: 700; border-top: 2px solid var(--line-strong); }
+.table--cost .cost-open > td { background: var(--surface-2); padding: 4px 14px 16px; }
+.cost-detail { display: grid; gap: 14px; max-width: 720px; }
+.cost-detail .table { font-size: 13.5px; background: var(--surface); border-radius: var(--radius); }
+.cost-notes { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 13.5px; }
+.cost-date { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.intake-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; }
+.table--intake { font-size: 13.5px; }
+.form__error { color: var(--lost); font-size: 13px; margin: 6px 0 0; }
+#spend-days-form textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+/* the landing page's answers on the lead page */
+.intake { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.intake__item { background: var(--surface-2); border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; font-size: 13px; }

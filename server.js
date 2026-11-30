@@ -583,6 +583,19 @@ async function ingestLead(b) {
   // after the table in js/model.js was written still arrives with a name
   // instead of a bare number.
   const adText = v => String(v || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+  // The landing page's questions travel inside the note ("דף נחיתה · אזור:
+  // השרון · …"). A copy is kept as pairs, so editing the note later cannot
+  // lose them. Keep in step with parseIntake in js/model.js.
+  // Meta's own two cookies from the visitor's browser: the browser id and
+  // the click id. They are what lets an event sent later from here be
+  // matched to the person who clicked the ad.
+  const fbId = v => (/^fb\.[0-9]\.[0-9]{6,20}\.[A-Za-z0-9._-]{1,400}$/.test(String(v || '').trim()) ? String(v).trim() : '');
+  const fbp = fbId(b.fbp), fbc = fbId(b.fbc);
+  const rawNotes = String(b.notes || '').trim();
+  const intake = /^דף נחיתה/.test(rawNotes) ? rawNotes.split(/\s*·\s*/).slice(1).map(p => {
+    const i = p.indexOf(':');
+    return i > 0 ? [p.slice(0, i).trim().slice(0, 60), p.slice(i + 1).trim().slice(0, 60)] : null;
+  }).filter(a => a && a[0] && a[1]).slice(0, 12) : [];
   const adNames = adId && adText(b.ad_name || b.adName)
     ? { ad: adText(b.ad_name || b.adName), adset: adText(b.adset_name), campaign: adText(b.campaign_name) } : null;
   // Meta delivers a webhook at least once, so the same form submission can
@@ -623,6 +636,9 @@ async function ingestLead(b) {
     if (influencer && !credited) { existing.influencer = influencer; existing.source = INFLUENCER_SOURCE; }
     if (adId && !existing.adId) existing.adId = adId;
     if (adNames && existing.adId === adId && !existing.adNames) existing.adNames = adNames;
+    if (intake.length && !(Array.isArray(existing.intake) && existing.intake.length)) existing.intake = intake;
+    if (fbp && !existing.fbp) existing.fbp = fbp;
+    if (fbc && !existing.fbc) existing.fbc = fbc;
     existing.events = [
       ...(existing.events || []),
       { t: now, type: 'note', text: `פנייה חוזרת (${source})${influencer ? ' · ' + influencer : ''}${noteText ? ' · ' + noteText : ''}` },
@@ -638,6 +654,8 @@ async function ingestLead(b) {
   const lead = {
     id: newId(), name, phone, source, influencer, adId,
     ...(adNames ? { adNames } : {}),
+    ...(intake.length ? { intake } : {}),
+    ...(fbp ? { fbp } : {}), ...(fbc ? { fbc } : {}),
     leadgenIds: leadgenId ? [leadgenId] : [],
     // A form behind an influencer's link: a cold lead, counted apart from
     // the people who came asking about the food.
@@ -666,7 +684,7 @@ app.post('/api/inbound/lead', wrap(async (req, res) => {
 }));
 
 // ---- the landing page's own form -------------------------------------------
-// POST /api/public/lead   Body: { name, phone, consent?, ad_id?, ref?, notes? }
+// POST /api/public/lead   Body: { name, phone, consent?, ad_id?, ref?, notes?, fbp?, fbc? }
 // A form in a browser cannot keep a secret, so this door takes no key. What
 // it has instead: it accepts only a name and an Israeli mobile, it can only
 // ever add a lead (never read one back), a hidden field catches the bots that
@@ -719,6 +737,7 @@ app.post('/api/public/lead', wrap(async (req, res) => {
     ad_id: b.ad_id, ref: b.ref,
     notes: String(b.notes || 'דף נחיתה').slice(0, 480),
     consent: b.consent,
+    fbp: b.fbp, fbc: b.fbc,
   });
   // Whether the number was already known is nobody's business but ours.
   res.json({ ok: true });
