@@ -696,13 +696,19 @@ async function capiSend(event) {
 
 // A line on the lead's own timeline, so whoever opens the card sees what
 // Meta was told and when.
+// Written only if nobody saved the lead between reading and writing it;
+// otherwise read again, so a click made in that moment is never undone.
 async function capiNote(leadId, ev, ok, detail) {
-  const [rows] = await pool.query('SELECT data FROM leads WHERE id = ?', [leadId]);
-  if (!rows.length) return;
-  let l;
-  try { l = JSON.parse(rows[0].data); } catch { return; }
-  l.events = [...(l.events || []), { t: new Date().toISOString(), type: 'meta', name: ev.name, label: ev.label, ok, test: CAPI_MODE === 'test', ...(detail ? { text: detail } : {}) }];
-  await pool.query('UPDATE leads SET data = ? WHERE id = ?', [JSON.stringify(l), leadId]);
+  const note = { t: new Date().toISOString(), type: 'meta', name: ev.name, label: ev.label, ok, test: CAPI_MODE === 'test', ...(detail ? { text: detail } : {}) };
+  for (let i = 0; i < 5; i++) {
+    const [rows] = await pool.query('SELECT data FROM leads WHERE id = ?', [leadId]);
+    if (!rows.length) return;
+    let l;
+    try { l = JSON.parse(rows[0].data); } catch { return; }
+    l.events = [...(l.events || []), note];
+    const [r] = await pool.query('UPDATE leads SET data = ? WHERE id = ? AND data = ?', [JSON.stringify(l), leadId, rows[0].data]);
+    if (r.affectedRows) return;
+  }
 }
 
 async function capiSweep() {

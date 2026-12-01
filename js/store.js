@@ -65,8 +65,17 @@ export async function logout() {
   setState({ auth: false, leads: [], settings: {} });
 }
 
-async function loadRemote() {
+// Counts every change made in this browser, so a pull from the server can
+// tell that the screen moved on while it was waiting for the answer.
+let edits = 0;
+
+async function loadRemote({ unlessEdited = false } = {}) {
+  const mark = edits;
   const d = await api.fetchAll();
+  // A copy fetched before a click must not replace that click: a lead moved
+  // to "subscribed" came back as a trial a second later, and the payment
+  // asked for right after was saved onto the old copy.
+  if (unlessEdited && (edits !== mark || state.syncing || hasPending())) return;
   const leads = (d.leads || []).map(normalizeLead).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
   state = { ...state, leads, settings: d.settings || {}, dbOk: true, dbError: null };
 }
@@ -77,7 +86,7 @@ export async function refresh() {
   if (state.mode !== 'remote' || !state.auth || state.syncing) return;
   try {
     const before = JSON.stringify([state.leads, state.settings]);
-    await loadRemote();
+    await loadRemote({ unlessEdited: true });
     if (JSON.stringify([state.leads, state.settings]) !== before) notify();
   } catch (e) { if (e.status === 401) setState({ auth: false }); }
 }
@@ -110,6 +119,7 @@ function saveLocal() {
 
 // changes: { upsert?: lead[], remove?: id[], replace?: boolean, settings?: boolean }
 function commit(leads, settings, changes) {
+  edits++;
   state = { ...state, leads, settings };
   if (state.mode === 'local') saveLocal();
   else pushChanges(changes);
