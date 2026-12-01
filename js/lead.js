@@ -375,6 +375,7 @@ export function actionButtons(lead, { compact = false } = {}) {
       <button class="btn btn--sm btn--primary" data-act="script" data-id="${lead.id}">${doneScript ? '↻ פתח תסריט' : '▶ שיחת מכירה'}</button>
       ${doneScript && lead.stage !== 'pitched' ? `<button class="btn btn--sm" data-act="advance" data-to="pitched" data-id="${lead.id}">✓ בוצעה שיחת מכירה</button>` : ''}
       ${doneScript && lead.stage === 'pitched' ? `<button class="btn btn--sm" data-act="advance" data-to="trial" data-id="${lead.id}">✓ סגר שבוע ניסיון</button>` : ''}
+      ${lead.stage === 'pitched' ? `<button class="btn btn--sm" data-act="subscribe" data-id="${lead.id}" title="סגר מנוי כבר בשיחה, בלי שבוע ניסיון">✓ סגר מנוי</button>` : ''}
       <button class="btn btn--sm btn--ghost" data-act="attempt" data-id="${lead.id}" title="נרשם ניסיון, ננסה שוב ${retryLabel()}">לא ענה</button>
       <button class="btn btn--sm btn--ghost btn--lost" data-act="lost" data-id="${lead.id}" title="סימון כאבוד">✕${compact ? '' : ' אבד'}</button>`;
   }
@@ -549,7 +550,7 @@ function paintDrawer(panel) {
         ${adLine(lead)}
         ${intakeLine(lead)}
         ${payLine(lead)}
-        ${deliveryWeek(lead) ? `<div class="drawer__week muted">🍲 ${stageIndex(lead.stage) === stageIndex('trial') ? 'מקבל את האוכל' : 'קיבל את האוכל'} ביום ראשון ${esc(fmtDate(deliveryWeek(lead)))}${subscriptionWeek(lead) && !everSubscribedSafe(lead) ? ` · מועמד למנוי של ${esc(fmtDate(subscriptionWeek(lead)))}` : ''}
+        ${deliveryWeek(lead) ? `<div class="drawer__week muted">🍲 ${stageIndex(lead.stage) === stageIndex('trial') || deliveryWeek(lead) >= todayIso() ? 'מקבל את האוכל' : 'קיבל את האוכל'} ביום ראשון ${esc(fmtDate(deliveryWeek(lead)))}${subscriptionWeek(lead) && !everSubscribedSafe(lead) ? ` · מועמד למנוי של ${esc(fmtDate(subscriptionWeek(lead)))}` : ''}
           <button class="linkish" data-act="week" data-id="${lead.id}">שנה שבוע</button></div>` : ''}
       </div>
     </header>

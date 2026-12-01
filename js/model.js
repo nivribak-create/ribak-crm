@@ -97,7 +97,10 @@ export function deliveryWeek(l) {
   const events = l.events || [];
   const got = events.filter(e => e.type === 'advanced' && e.stage === 'delivered').pop();
   if (got) return sundayOf(got.t);
-  const sold = events.filter(e => e.type === 'advanced' && e.stage === 'trial').pop();
+  // Someone who signed up for the subscription on the sales call itself
+  // never had a trial week: their first food goes out after that call.
+  const sold = events.filter(e => e.type === 'advanced' && e.stage === 'trial').pop()
+    || events.find(e => e.type === 'advanced' && e.stage === 'subscribed');
   if (sold && stageIndex(l.stage) >= stageIndex('trial')) return deliverySundayFor(new Date(sold.t));
   return null;
 }
