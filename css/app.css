@@ -1207,6 +1207,16 @@ body.is-dragging-card { user-select: none; -webkit-user-select: none; }
 .intake-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; }
 .table--intake { font-size: 13.5px; }
 .cost-live { text-align: end; font-size: 12.5px; }
+.cost-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+.cost-card { border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; background: var(--surface); }
+.cost-card__src { font-weight: 600; font-size: 15px; }
+.cost-card__big { font-size: 40px; font-weight: 700; line-height: 1.1; margin-top: 10px; font-variant-numeric: tabular-nums; }
+.cost-card__big--none { font-size: 26px; color: var(--muted); }
+.cost-card__what { color: var(--muted); font-size: 14px; }
+.cost-card__facts { margin-top: 12px; font-size: 14px; }
+.cost-verdict { margin: 16px 0 0; font-size: 16px; font-weight: 600; }
+[data-all] > summary { font-size: 15px; }
+[data-all] > .panel { margin-top: 12px; }
 .cost-live p { margin: 0; }
 .cost-live__bad { color: var(--lost); }
 .cost-campaigns { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: 14px; }

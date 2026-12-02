@@ -1,6 +1,6 @@
-// What a customer costs. One table, one row per door a lead came through:
-// how many came, how many bought a first week, how many bought a second,
-// and what each of those cost. Everything else waits behind a click.
+// What a customer costs. On top, one number per paid door — what a customer
+// who stayed cost — and a sentence saying which door is cheaper. The table
+// per door, the campaigns and the landing-page answers wait behind a click.
 
 import { costReport } from '../analytics.js';
 import { esc, fmtNum, pct1, plural, isoDay, addDays, fmtDateTime } from '../util.js';
@@ -17,6 +17,7 @@ const ui = {
   to: sessionStorage.getItem('ribak:costTo') || '',
   open: '',
   campaigns: false,
+  all: false,
 };
 const keep = () => {
   sessionStorage.setItem('ribak:costRange', ui.range);
@@ -125,6 +126,32 @@ function intakePanel(intake) {
   </section>`;
 }
 
+// The whole screen in one glance: for each paid door, what one customer
+// who stayed cost, and the few counts behind it in plain words. The table
+// and everything else sit under "כל הפרטים".
+function simpleCard(r) {
+  const big = r.cont && r.spend ? shekel(r.spend / r.cont) : null;
+  const facts = [
+    r.spend ? `שמת ${shekel(r.spend)}` : '',
+    `${plural(r.leads, 'ליד אחד', `${fmtNum(r.leads)} לידים`)}`,
+    `${fmtNum(r.trial)} סגרו`,
+    `${fmtNum(r.cont)} המשיכו`,
+  ].filter(Boolean).join(' · ');
+  return `<div class="cost-card">
+    <div class="cost-card__src">${esc(r.label)}</div>
+    ${big ? `<div class="cost-card__big">${big}</div><div class="cost-card__what">ללקוחה שהמשיכה</div>`
+    : `<div class="cost-card__big cost-card__big--none">עוד אין</div><div class="cost-card__what">${r.early ? `${fmtNum(r.early)} עוד מוקדם לדעת` : 'אף לקוחה לא המשיכה עדיין'}</div>`}
+    <div class="cost-card__facts">${facts}</div>
+  </div>`;
+}
+function verdict(cards) {
+  const priced = cards.filter(r => r.cont && r.spend).map(r => ({ r, c: r.spend / r.cont })).sort((a, b) => a.c - b.c);
+  if (priced.length < 2) return '';
+  const [cheap, dear] = [priced[0], priced[priced.length - 1]];
+  if (Math.round(dear.c) === Math.round(cheap.c)) return '<p class="cost-verdict">שני המקורות עולים אותו דבר.</p>';
+  return `<p class="cost-verdict">${esc(cheap.r.label)} זול יותר: כל לקוחה שהמשיכה עלתה ₪${fmtNum(Math.round(dear.c - cheap.c))} פחות.</p>`;
+}
+
 export function render(root, state) {
   const spend = store.getAdDays();
   const rep = costReport(state.leads, period(), spend.ads, store.getAds(), store.getCampaignsOff());
@@ -145,15 +172,24 @@ export function render(root, state) {
       <td class="num">${costCell(r)}${total && r.paidOnly && r.spend !== null && r.cont ? ' <small class="muted">במקורות הממומנים</small>' : ''}</td>
     </tr>${open ? `<tr class="cost-open"><td colspan="5">${detail(r)}</td></tr>` : ''}`;
   };
+  const cards = rep.rows.filter(r => (r.id === 'lp' || r.id === 'dm') && (r.leads || r.spend));
   root.innerHTML = `
     <section class="panel">
       <header class="panel__head"><div><h2>כמה עולה לקוחה</h2>
-        <p class="muted">לכל מקור: כמה לידים נכנסו, כמה סגרו שבוע ניסיון, כמה המשיכו לשבוע שני, וכמה עלתה לקוחה שהמשיכה</p></div>
-        <div class="cost-live">${spendLine(spend)}</div></header>
-      <div class="toolbar">
+        <p class="muted">לקוחה שהמשיכה = הזמינה יותר משבוע אחד או סגרה מנוי</p></div>
         <div class="chips" role="tablist" aria-label="תקופה">
           ${RANGES.map(r => `<button class="chip ${ui.range === r.id ? 'is-on' : ''}" data-cost-range="${r.id}" role="tab" aria-selected="${ui.range === r.id}">${r.label}</button>`).join('')}
-        </div>
+        </div></header>
+      ${cards.length ? `<div class="cost-cards">${cards.map(simpleCard).join('')}</div>${verdict(cards)}`
+    : '<p class="muted">לא נכנסו לידים ממודעות בתקופה הזאת.</p>'}
+    </section>
+    <details class="more-data" data-all ${ui.all ? 'open' : ''}>
+    <summary>כל הפרטים</summary>
+    <section class="panel">
+      <header class="panel__head"><div><h2>לפי מקור</h2>
+        <p class="muted">לחיצה על מקור פותחת את השלבים והמודעות שלו</p></div>
+        <div class="cost-live">${spendLine(spend)}</div></header>
+      <div class="toolbar">
         <label class="cost-date">מתאריך <input class="input input--sm" type="date" data-cost-from value="${esc(ui.range === 'custom' ? ui.from : '')}"></label>
         <label class="cost-date">עד <input class="input input--sm" type="date" data-cost-to value="${esc(ui.range === 'custom' ? ui.to : '')}"></label>
         <span class="toolbar__note muted">לפי התאריך שבו הליד נכנס</span>
@@ -167,7 +203,8 @@ export function render(root, state) {
     : '<p class="muted">לא נכנסו לידים בתקופה הזאת.</p>'}
     </section>
     ${campaignsPanel(rep.campaigns)}
-    ${intakePanel(rep.intake)}`;
+    ${intakePanel(rep.intake)}
+    </details>`;
 
   const again = () => { keep(); render(root, state); };
   root.querySelectorAll('[data-cost-range]').forEach(b => b.addEventListener('click', () => { ui.range = b.dataset.costRange; again(); }));
@@ -183,6 +220,7 @@ export function render(root, state) {
     e.currentTarget.disabled = true;
     await store.loadAdSpend({ force: true });
   });
+  root.querySelector('[data-all]').addEventListener('toggle', e => { ui.all = e.currentTarget.open; });
   root.querySelector('[data-campaigns]')?.addEventListener('toggle', e => { ui.campaigns = e.currentTarget.open; });
   root.querySelectorAll('[data-campaign]').forEach(box => box.addEventListener('change', () => {
     store.setCampaignOff(box.dataset.campaign, !box.checked);
