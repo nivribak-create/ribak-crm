@@ -1,5 +1,5 @@
-// What a customer costs. On top, one number per paid door — what a customer
-// who stayed cost — and a sentence saying which door is cheaper. The table
+// What a customer costs. On top, the landing-page campaign's one number —
+// what a customer who stayed cost — and under it its ads, cheapest first. The table
 // per door, the campaigns and the landing-page answers wait behind a click.
 
 import { costReport } from '../analytics.js';
@@ -144,12 +144,33 @@ function simpleCard(r) {
     <div class="cost-card__facts">${facts}</div>
   </div>`;
 }
-function verdict(cards) {
-  const priced = cards.filter(r => r.cont && r.spend).map(r => ({ r, c: r.spend / r.cont })).sort((a, b) => a.c - b.c);
-  if (priced.length < 2) return '';
-  const [cheap, dear] = [priced[0], priced[priced.length - 1]];
-  if (Math.round(dear.c) === Math.round(cheap.c)) return '<p class="cost-verdict">שני המקורות עולים אותו דבר.</p>';
-  return `<p class="cost-verdict">${esc(cheap.r.label)} זול יותר: כל לקוחה שהמשיכה עלתה ₪${fmtNum(Math.round(dear.c - cheap.c))} פחות.</p>`;
+// Which ad to put the money on: every landing-page ad that spent real
+// money or brought a lead, cheapest customer first, then the ones that
+// have not sold yet, biggest spend first. A customer here is someone who
+// bought a first week — that shows up weeks before "stayed" does.
+const SMALL = 20;
+function adsPanel(r) {
+  const all = (r.ads || []).filter(a => a.spend !== null);
+  const shown = all.filter(a => a.leads || (a.spend || 0) >= SMALL);
+  const rest = all.length - shown.length;
+  if (!shown.length) return '';
+  const sold = shown.filter(a => a.trial).sort((a, b) => a.spend / a.trial - b.spend / b.trial);
+  const none = shown.filter(a => !a.trial).sort((a, b) => (b.spend || 0) - (a.spend || 0));
+  const buyers = shown.reduce((n, a) => n + a.trial, 0);
+  const best = sold[0];
+  const row = (a, top) => `<li class="ad-rank ${top ? 'ad-rank--top' : ''} ${a.trial ? '' : 'ad-rank--none'}">
+      <div class="ad-rank__name">${esc(a.label)}${top ? ' <span class="ad-rank__tag">הכי משתלמת</span>' : ''}</div>
+      <div class="ad-rank__cost">${a.trial ? `${shekel(a.spend / a.trial)} <small>ללקוחה</small>` : '<small>עוד אין לקוחה</small>'}</div>
+      <div class="ad-rank__facts muted">שמת ${shekel(a.spend || 0)} · ${plural(a.leads, 'ליד אחד', `${fmtNum(a.leads)} לידים`)} · ${plural(a.trial, 'לקוחה אחת', `${fmtNum(a.trial)} לקוחות`)}</div>
+    </li>`;
+  return `<section class="panel">
+    <header class="panel__head"><div><h2>איזו מודעה מביאה לקוחות</h2>
+      <p class="muted">לקוחה = קנתה שבוע. הכי זולה למעלה.</p></div></header>
+    ${best ? `<p class="cost-verdict">הכי משתלמת: ${esc(best.label)}. כל לקוחה ממנה עלתה ${shekel(best.spend / best.trial)}.</p>` : '<p class="cost-verdict">עוד אף מודעה לא הביאה לקוחה.</p>'}
+    ${buyers < 5 ? '<p class="muted">עדיין מעט לקוחות, אז זה כיוון ולא החלטה סופית.</p>' : ''}
+    <ol class="ad-ranks">${sold.map((a, i) => row(a, i === 0)).join('')}${none.map(a => row(a, false)).join('')}</ol>
+    ${rest ? `<p class="muted">ועוד ${plural(rest, 'מודעה אחת', `${fmtNum(rest)} מודעות`)} שכמעט לא הוציאו כסף.</p>` : ''}
+  </section>`;
 }
 
 export function render(root, state) {
@@ -172,7 +193,8 @@ export function render(root, state) {
       <td class="num">${costCell(r)}${total && r.paidOnly && r.spend !== null && r.cont ? ' <small class="muted">במקורות הממומנים</small>' : ''}</td>
     </tr>${open ? `<tr class="cost-open"><td colspan="5">${detail(r)}</td></tr>` : ''}`;
   };
-  const cards = rep.rows.filter(r => (r.id === 'lp' || r.id === 'dm') && (r.leads || r.spend));
+  const lp = rep.rows.find(r => r.id === 'lp');
+  const cards = lp && (lp.leads || lp.spend) ? [lp] : [];
   root.innerHTML = `
     <section class="panel">
       <header class="panel__head"><div><h2>כמה עולה לקוחה</h2>
@@ -180,9 +202,10 @@ export function render(root, state) {
         <div class="chips" role="tablist" aria-label="תקופה">
           ${RANGES.map(r => `<button class="chip ${ui.range === r.id ? 'is-on' : ''}" data-cost-range="${r.id}" role="tab" aria-selected="${ui.range === r.id}">${r.label}</button>`).join('')}
         </div></header>
-      ${cards.length ? `<div class="cost-cards">${cards.map(simpleCard).join('')}</div>${verdict(cards)}`
-    : '<p class="muted">לא נכנסו לידים ממודעות בתקופה הזאת.</p>'}
+      ${cards.length ? `<div class="cost-cards">${cards.map(simpleCard).join('')}</div>`
+    : '<p class="muted">לא נכנסו לידים מדף הנחיתה בתקופה הזאת.</p>'}
     </section>
+    ${lp ? adsPanel(lp) : ''}
     <details class="more-data" data-all ${ui.all ? 'open' : ''}>
     <summary>כל הפרטים</summary>
     <section class="panel">
