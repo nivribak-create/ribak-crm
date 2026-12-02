@@ -263,6 +263,7 @@ function endHtml() {
       <h2>איך נגמרה השיחה?</h2>
       <div class="end__actions">
         <button class="btn btn--lg btn--primary" data-outcome="closed">✓ סגר שבוע ניסיון</button>
+        <button class="btn btn--lg btn--primary" data-outcome="subscribed">✓ סגר מנוי</button>
         <button class="btn btn--lg" data-outcome="open">עוד חושב</button>
         <button class="btn btn--lg" data-outcome="no_answer">לא ענה</button>
         <button class="btn btn--lg btn--danger-ghost" data-outcome="lost">לא מעוניין</button>
@@ -292,13 +293,15 @@ function finish(outcome) {
 
   // One move, not two: having pitched is progress even when nothing was
   // sold, and a lead that said yes goes all the way to the trial week.
-  const target = outcome === 'closed' ? 'trial'
+  // Some sign up for the subscription itself on the call, with no trial week.
+  const target = outcome === 'closed' ? 'trial' : outcome === 'subscribed' ? 'subscribed'
     : ['new', 'followup'].includes(lead.stage) ? 'pitched' : null;
   if (target) store.advanceLead(leadId, target);
   closeScript();
 
   const after = store.getLead(leadId);
   if (outcome === 'closed') { toast(`${after.name} סגר שבוע ניסיון 🎉`, 'good'); }
+  else if (outcome === 'subscribed') toast(`🎉 ${after.name} סגר מנוי!`, 'good');
   else if (outcome === 'no_answer') attempt(after);
   else if (outcome === 'lost') openLostDialog(after);
   else toast('השיחה תועדה – קבע פולואפ בכרטיס');
