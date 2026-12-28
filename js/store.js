@@ -5,7 +5,7 @@
 // Every mutation goes through a function here so the event timeline stays
 // consistent in both modes.
 
-import { STAGES, stageIndex, nextStage, FINAL_STAGE, MONEY_STAGES, LEGACY_STAGES, LEGACY_REASONS, LEGACY_SOURCES, SOURCES, UNKNOWN_SOURCE, STATUSES } from './model.js';
+import { STAGES, stageIndex, nextStage, FINAL_STAGE, MONEY_STAGES, LEGACY_STAGES, LEGACY_REASONS, LEGACY_SOURCES, SOURCES, UNKNOWN_SOURCE, STATUSES, winbackOpen } from './model.js';
 import { uid, nowIso, isoDay, addDays, normPhone, cleanPhone, deliverySundayFor, retryDay } from './util.js';
 import * as api from './api.js';
 
@@ -418,6 +418,65 @@ export function importOccasionalMany(rows) {
   return made.length;
 }
 
+// ---- past customers to bring back ---------------------------------------
+// Someone already here keeps their stage, status and timeline; the list only
+// adds what they used to buy and puts them in the column. Someone new is
+// kept as a contact, like an imported phone book, so no rate counts them.
+export function importWinback(rows) {
+  const t = nowIso();
+  const made = [], changed = [];
+  const byId = new Map();
+  for (const r of rows) {
+    const wb = cleanWinback({ ...r.winback, addedAt: t });
+    const have = findByPhone(r.phone);
+    if (have) {
+      if (winbackOpen(have)) continue;
+      byId.set(have.id, wb);
+      continue;
+    }
+    made.push(normalizeLead({
+      id: uid(), name: r.name || r.phone, phone: r.phone, source: 'וואטסאפ',
+      createdAt: t, updatedAt: t, stage: 'new', status: 'occasional',
+      contactOnly: true, nextAt: null, attempts: 0, winback: wb,
+      events: [
+        { t, type: 'imported', stage: 'new', imported: true },
+        { t, type: 'winback', text: 'נוסף לרשימת הלקוחות להחזרה', imported: true },
+      ],
+    }));
+  }
+  const leads = state.leads.map(l => {
+    if (!byId.has(l.id)) return l;
+    const copy = { ...l, updatedAt: t, winback: byId.get(l.id), events: [...l.events, { t, type: 'winback', text: 'נוסף לרשימת הלקוחות להחזרה' }] };
+    changed.push(copy);
+    return copy;
+  });
+  if (made.length || changed.length) commit([...made, ...leads], state.settings, { upsert: [...made, ...changed] });
+  return { added: made.length, marked: changed.length };
+}
+
+// A call that went unanswered: counted on the list, nothing else moves.
+export function winbackTry(id) {
+  patchLead(id, l => {
+    if (!l.winback) return;
+    const t = nowIso();
+    l.winback = { ...l.winback, tries: (l.winback.tries || 0) + 1, lastTry: t };
+    l.events.push({ t, type: 'winback', text: 'לא ענה' });
+  });
+}
+// The call happened: they are coming back (an order for this week's
+// delivery goes on the timeline), or they are not. Either way off the list.
+export function winbackDone(id, outcome) {
+  const week = deliverySundayFor(new Date());
+  patchLead(id, l => {
+    if (!l.winback) return;
+    const t = nowIso();
+    l.winback = { ...l.winback, done: outcome, doneAt: t };
+    l.events.push({ t, type: 'winback', text: outcome === 'back' ? 'חזר להזמין' : 'לא מעוניין לחזור' });
+    if (outcome === 'back') l.events.push({ t, type: 'ordered', week });
+  });
+  return week;
+}
+
 // ---- message rounds -----------------------------------------------------
 // Nine characters is short enough to look like a link someone meant to send
 // and long enough that nobody guesses one. No 0/o, 1/l or i: they get
@@ -644,6 +703,18 @@ export function setSetting(key, value) {
 // Defensive normalisation for stored data, and the migration path from the
 // first pipeline (which had a "follow-up" stage and generic sources) to the
 // one built around the real Ribak flow.
+const WB_TEXT = ['priority', 'was', 'portions', 'note', 'lastActive', 'firstPaid'];
+function cleanWinback(w) {
+  const out = {};
+  for (const k of WB_TEXT) if (w[k]) out[k] = String(w[k]).trim().slice(0, 200);
+  for (const k of ['perWeek', 'paid']) if (Number(w[k]) > 0) out[k] = Math.round(Number(w[k]));
+  out.tries = Number(w.tries) || 0;
+  out.addedAt = w.addedAt || nowIso();
+  if (w.lastTry) out.lastTry = w.lastTry;
+  if (w.done === 'back' || w.done === 'no') { out.done = w.done; out.doneAt = w.doneAt || nowIso(); }
+  return out;
+}
+
 function normalizeLead(raw) {
   const t = raw.createdAt || nowIso();
   const stage = STAGES.some(s => s.id === raw.stage) ? raw.stage : (LEGACY_STAGES[raw.stage] || 'new');
@@ -680,6 +751,9 @@ function normalizeLead(raw) {
     // Meta's own ids for the form submissions behind this lead, kept so a
     // webhook delivered twice is recognised as one lead.
     leadgenIds: Array.isArray(raw.leadgenIds) ? raw.leadgenIds.map(x => String(x).replace(/[^0-9]/g, '')).filter(Boolean).slice(-20) : [],
+    // A past customer on the list to call back: what they used to buy, and
+    // whether the call has happened.
+    ...(raw.winback && typeof raw.winback === 'object' ? { winback: cleanWinback(raw.winback) } : {}),
     owner: String(raw.owner || '').trim(),
     notes: String(raw.notes || ''),
     createdAt: t,

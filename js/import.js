@@ -142,3 +142,12 @@ export async function readFile(file) {
 }
 
 export const readText = text => rowsToLeads(rowsFromText(text));
+
+// The table itself, header row included, for lists that carry more than a
+// name and a number.
+export async function readRows(file) {
+  const name = (file.name || '').toLowerCase();
+  if (name.endsWith('.xlsx') || name.endsWith('.xlsm')) return rowsFromXlsx(await file.arrayBuffer());
+  if (name.endsWith('.xls')) throw new Error('old_xls');
+  return rowsFromText(await file.text());
+}

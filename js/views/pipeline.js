@@ -1,10 +1,10 @@
-import { STAGES, STAGE_BY_ID, stageIndex, reasonLabel, FINAL_STAGE, lastAction, onColdBoard, deliveryWeek, adInfo, lastNudge, lastOrder, inRounds, awaitingCallback, dueForRound, firstName, roundAnswer, ROUND_GAP_DAYS } from '../model.js';
+import { STAGES, STAGE_BY_ID, stageIndex, reasonLabel, FINAL_STAGE, lastAction, onColdBoard, deliveryWeek, adInfo, lastNudge, lastOrder, inRounds, awaitingCallback, dueForRound, firstName, roundAnswer, ROUND_GAP_DAYS, winbackOpen, winbackRank } from '../model.js';
 import { esc, fmtPhone, waLink, telLink, daysBetween, dueLabel, relDays, fmtNum, dueLater, parseDay, fmtDateLong, fmtDate, isoDay, addDays, sundayOf, normPhone } from '../util.js';
 import { actionButtons, handleAction, openDrawer, openLostDialog } from '../lead.js';
 import { copyBtn, toast, openModal, field, formData, openMenu, copyToClipboard, confirmDialog } from '../ui.js';
 import { installDrag } from '../dnd.js';
 import * as store from '../store.js';
-import { readFile } from '../import.js';
+import { readFile, readRows, normalizePhone } from '../import.js';
 import { downloadXlsx } from '../xlsx-write.js';
 
 // Two boards off one piece of code: the main one, and the cold leads an
@@ -34,7 +34,11 @@ function boardHtml(state, today) {
   const q = ui.q.trim().toLowerCase();
   const qDigits = q.replace(/\D/g, '');
   const match = l => !q || l.name.toLowerCase().includes(q) || (qDigits && l.phone.replace(/\D/g, '').includes(qDigits)) || (l.notes || '').toLowerCase().includes(q);
-  const leads = state.leads.filter(cohort.belongs).filter(match);
+  const all = state.leads.filter(cohort.belongs).filter(match);
+  // Past customers waiting for a call stand in their own column only.
+  const winback = all.filter(winbackOpen).sort((a, b) => winbackRank(a) - winbackRank(b)
+    || (a.winback.tries || 0) - (b.winback.tries || 0) || (b.winback.paid || 0) - (a.winback.paid || 0));
+  const leads = all.filter(l => !winbackOpen(l));
   // Anyone due back on a later day waits off to the side until their day.
   const parked = leads.filter(dueLater).sort((a, b) => (a.nextAt < b.nextAt ? -1 : 1));
   const onBoard = leads.filter(l => !dueLater(l));
@@ -49,7 +53,7 @@ function boardHtml(state, today) {
   const occasional = leads.filter(l => l.status === 'occasional')
     .sort((a, b) => occRank(a) - occRank(b) || (a.updatedAt < b.updatedAt ? 1 : -1));
   return {
-    html: cols.map(c => column(c, today)).join('') + futureColumn(parked)
+    html: (winback.length ? winbackColumn(winback) : '') + cols.map(c => column(c, today)).join('') + futureColumn(parked)
       + (occasional.length ? occasionalColumn(occasional) : '')
       + (ui.showLost ? lostColumn(lostLeads) : ''),
     lostCount: lostLeads.length,
@@ -71,6 +75,9 @@ function board(root, state, cohort) {
       <input class="input input--sm input--search" type="search" placeholder="חיפוש לפי שם או טלפון" value="${esc(ui.q)}" data-q aria-label="חיפוש">
       <label class="switch"><input type="checkbox" data-showlost ${ui.showLost ? 'checked' : ''}><span>הצג אבודים והפסיקו (<span data-lost-count>${fmtNum(b.lostCount)}</span>)</span></label>
       <span class="toolbar__note muted"><span data-active-count>${fmtNum(b.activeCount)}</span> בטיפול · ${esc(COHORTS[cohort].note(b.activeCount))}</span>
+      ${cohort === 'warm' ? `<label class="btn btn--sm toolbar__import" title="רשימת לקוחות שהפסיקו, לעמודת להחזיר">
+        ⤒ ייבוא לקוחות להחזרה<input type="file" accept=".xlsx,.xlsm,.csv,.tsv,.txt" hidden data-import-wb>
+      </label>` : ''}
       ${cohort === 'warm' ? `<label class="btn btn--sm toolbar__import" title="הוספת רשימת אנשי קשר למזמינים מדי פעם">
         ⤒ ייבוא למזמינים מדי פעם<input type="file" accept=".xlsx,.xlsm,.csv,.tsv,.txt" hidden data-import-occ>
       </label>` : ''}
@@ -82,6 +89,13 @@ function board(root, state, cohort) {
     e.target.value = '';
     if (!file) return;
     try { openOccasionalImport(await readFile(file)); }
+    catch (err) { toast(err.message === 'old_xls' ? 'הקובץ בפורמט ישן (.xls). שמור כ-.xlsx ונסה שוב' : `לא הצלחתי לקרוא את הקובץ: ${err.message}`, 'warn'); }
+  });
+  root.querySelector('[data-import-wb]')?.addEventListener('change', async e => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    try { openWinbackImport(winbackRows(await readRows(file))); }
     catch (err) { toast(err.message === 'old_xls' ? 'הקובץ בפורמט ישן (.xls). שמור כ-.xlsx ונסה שוב' : `לא הצלחתי לקרוא את הקובץ: ${err.message}`, 'warn'); }
   });
   root.querySelector('[data-q]').addEventListener('input', e => {
@@ -102,6 +116,8 @@ function board(root, state, cohort) {
     const mv = e.target.closest('[data-move-menu]');
     if (mv) { e.stopPropagation(); openStageMenu(mv.dataset.moveMenu, mv); return; }
     if (e.target.closest('[data-round]')) { e.stopPropagation(); openRound(store.getState().leads); return; }
+    const wb = e.target.closest('[data-wb]');
+    if (wb) { e.stopPropagation(); winbackAction(wb); return; }
     if (handleAction(e)) return;
     const card = e.target.closest('.card');
     if (card) openDrawer(card.dataset.id);
@@ -462,6 +478,119 @@ function openRound(leads) {
     ], 'JONI');
     m.close();
     toast(`${fmtNum(batch.length)} בקובץ וסומנו כנשלח. התשובות יירשמו כאן לבד`, 'good');
+  });
+}
+
+// ---- past customers to call back ----------------------------------------
+const WB_PRIORITY = { 'חוזר': 'אמר שחוזר', '1': 'עדיפות 1', '2': 'עדיפות 2', '3': 'עדיפות 3' };
+const shekels = n => `₪${fmtNum(n)}`;
+
+function winbackColumn(leads) {
+  return `<section class="col col--winback" data-stage="__winback" aria-label="להחזיר">
+    <header class="col__head">
+      <span class="col__dot"></span>
+      <h2 class="col__title">להחזיר</h2>
+      <span class="col__count">${fmtNum(leads.length)}</span>
+      <span class="col__waiting">לקוחות שהפסיקו</span>
+    </header>
+    <div class="col__body">
+      ${leads.map(l => {
+    const w = l.winback;
+    const bought = [w.portions ? `${esc(w.portions)} מנות` : '', w.perWeek ? `${shekels(w.perWeek)} לשבוע` : '', w.paid ? `שילם ${shekels(w.paid)} השנה` : '']
+      .filter(Boolean).join(' · ');
+    return `<article class="card card--winback" data-id="${l.id}" tabindex="0">
+        <div class="card__top">
+          <b class="card__name">${esc(l.name)}</b>
+          <span class="tag ${w.priority === 'חוזר' || w.priority === '1' ? 'tag--done' : ''}">${esc(WB_PRIORITY[w.priority] || 'בלי עדיפות')}</span>
+        </div>
+        <div class="card__meta">
+          <span class="card__phone-wrap">
+            <a class="card__phone" href="${telLink(l.phone)}">${esc(fmtPhone(l.phone))}</a>
+            ${copyBtn(l.phone)}
+          </span>
+          <a class="card__wa" href="${waLink(l.phone)}" target="_blank" rel="noopener" title="פתח בוואטסאפ">וואטסאפ</a>
+        </div>
+        <div class="card__row">
+          ${w.was ? `<span class="muted">${esc(w.was)}</span>` : ''}
+          ${w.tries ? `<span class="tag tag--warn">${w.tries === 1 ? 'פעם אחת' : `${fmtNum(w.tries)} פעמים`} בלי מענה</span>` : ''}
+        </div>
+        ${bought ? `<p class="card__notes">${bought}</p>` : ''}
+        ${w.note ? `<p class="card__notes"><b>${esc(w.note)}</b></p>` : ''}
+        <div class="card__actions">
+          <button class="btn btn--sm btn--primary" data-wb="back" data-id="${l.id}" title="חוזר להזמין: נרשמת הזמנה למשלוח הקרוב">✓ חוזר</button>
+          <button class="btn btn--sm btn--ghost" data-wb="try" data-id="${l.id}">לא ענה</button>
+          <button class="btn btn--sm btn--ghost btn--lost" data-wb="no" data-id="${l.id}">לא מעוניין</button>
+        </div>
+      </article>`;
+  }).join('')}
+    </div>
+  </section>`;
+}
+
+function winbackAction(b) {
+  const lead = store.getLead(b.dataset.id);
+  if (!lead) return;
+  if (b.dataset.wb === 'try') { store.winbackTry(lead.id); toast(`נרשם · ${lead.name} לא ענה`); return; }
+  const week = store.winbackDone(lead.id, b.dataset.wb);
+  toast(b.dataset.wb === 'back' ? `🎉 ${lead.name} חוזר · הזמנה למשלוח של ${fmtDate(week)}` : `${lead.name} ירד מהרשימה`, b.dataset.wb === 'back' ? 'good' : '');
+}
+
+// The list comes as a table with a header row; columns are found by their
+// names, so their order in the file does not matter.
+const WB_COLS = { priority: /עדיפות/, name: /^שם/, phone: /טלפון|נייד/, was: /סטטוס/, portions: /מנות/, perWeek: /שח|₪|לשבוע/, paid: /שולם/, firstPaid: /תשלום.?ראשון/, lastActive: /פעילות/, note: /הערה/ };
+function winbackRows(rows) {
+  const h = rows.findIndex(r => r.some(c => /טלפון/.test(c)));
+  if (h < 0) throw new Error('לא מצאתי שורת כותרות עם "טלפון"');
+  const head = rows[h];
+  const at = {};
+  for (const [k, re] of Object.entries(WB_COLS)) {
+    at[k] = head.findIndex((c, i) => re.test(c) && !Object.values(at).includes(i) && !(k === 'perWeek' && /מנות/.test(c)));
+  }
+  const out = [], seen = new Set();
+  let skipped = 0;
+  for (const r of rows.slice(h + 1)) {
+    const phone = normalizePhone(r[at.phone]);
+    if (!phone || seen.has(phone)) { if (r.some(Boolean)) skipped++; continue; }
+    seen.add(phone);
+    const get = k => (at[k] >= 0 ? String(r[at[k]] || '').trim() : '');
+    out.push({ phone, name: get('name'), winback: Object.fromEntries(['priority', 'was', 'portions', 'perWeek', 'paid', 'firstPaid', 'lastActive', 'note'].map(k => [k, get(k)])) });
+  }
+  return { rows: out, skipped };
+}
+
+function openWinbackImport({ rows, skipped }) {
+  if (!rows.length) { toast('לא מצאתי מספרי טלפון בקובץ', 'warn'); return; }
+  const fresh = [], known = [], already = [];
+  for (const r of rows) {
+    const have = store.findByPhone(r.phone);
+    if (!have) fresh.push(r);
+    else if (winbackOpen(have)) already.push(have);
+    else known.push({ r, have });
+  }
+  const stateOf = l => l.status === 'won' ? 'רשום כמנוי פעיל'
+    : l.status === 'occasional' ? 'מזמין מדי פעם'
+      : l.status === 'lost' ? 'אבוד' : l.status === 'churned' ? 'הפסיק מנוי' : (STAGE_BY_ID[l.stage]?.short || '');
+  const m = openModal({
+    title: 'ייבוא לקוחות להחזרה',
+    wide: true,
+    body: `
+      <p class="modal__text"><b>${fmtNum(fresh.length + known.length)}</b> לקוחות ייכנסו לעמודה "להחזיר".</p>
+      <ul class="modal__text">
+        <li><b>${fmtNum(fresh.length)}</b> חדשים במערכת</li>
+        ${known.length ? `<li><b>${fmtNum(known.length)}</b> כבר במערכת. הכרטיס שלהם נשאר כמו שהוא, רק נוסף להם מה שקנו</li>` : ''}
+        ${already.length ? `<li>${fmtNum(already.length)} כבר ברשימה ולא ייגעו</li>` : ''}
+        ${skipped ? `<li>${fmtNum(skipped)} שורות בלי טלפון תקין דולגו</li>` : ''}
+      </ul>
+      <p class="muted" style="margin-top:0">לא נספרים כלידים חדשים ולא משנים שום אחוז.</p>
+      ${known.length ? `<details class="more"><summary>מי כבר במערכת (${fmtNum(known.length)})</summary>
+        <div class="pull-list">${known.map(({ r, have }) => `<div class="pull"><span class="pull__body">
+          <b>${esc(have.name)}</b> <small class="muted">${esc(stateOf(have))}${r.name && r.name !== have.name ? ` · ברשימה: ${esc(r.name)}` : ''}</small></span></div>`).join('')}</div></details>` : ''}`,
+    footer: `<button class="btn" data-close>ביטול</button><button class="btn btn--primary" data-go>הוספה לעמודה (${fmtNum(fresh.length + known.length)})</button>`,
+  });
+  m.el.querySelector('[data-go]').addEventListener('click', () => {
+    const { added, marked } = store.importWinback([...fresh, ...known.map(k => k.r)]);
+    m.close();
+    toast(`${fmtNum(added + marked)} לקוחות בעמודה "להחזיר"`, 'good');
   });
 }
 

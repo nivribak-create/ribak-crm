@@ -404,4 +404,14 @@ export const EVENT_LABELS = {
   meta:     'נשלח לפייסבוק',
   paid:     'תשלום',
   confirmed: 'ההזמנה נסגרה איתו',
+  winback:  'החזרת לקוח',
 };
+
+// ---- bringing past customers back ---------------------------------------
+// A list of customers who stopped, each with what they used to buy, waits in
+// its own column until someone calls them and they either come back or say
+// no. It sits beside whatever stage and status the lead already has, so
+// adding someone to the list never rewrites their history.
+export const winbackOpen = l => Boolean(l.winback && !l.winback.done);
+const WINBACK_ORDER = { 'חוזר': 0, '1': 1, '2': 2, '3': 3 };
+export const winbackRank = l => (WINBACK_ORDER[l.winback?.priority] ?? 4);
